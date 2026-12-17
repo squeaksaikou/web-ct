@@ -292,6 +292,35 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
   max-width:100%;max-height:100%;
 }
 
+/* ---------- connection status / sync ---------- */
+#connBar{
+  position:fixed;left:50%;top:calc(10px + env(safe-area-inset-top,0px));transform:translateX(-50%);
+  z-index:60;display:none;align-items:center;gap:10px;max-width:94vw;
+  background:#22302a;color:#fff;font-weight:700;font-size:.86rem;line-height:1.4;
+  padding:9px 10px 9px 16px;border-radius:999px;box-shadow:var(--shadow);
+}
+#connBar.show{display:flex}
+#connBar button{
+  background:var(--green);color:#fff;font-weight:800;border-radius:999px;
+  padding:6px 14px;min-height:34px;flex:none;font-size:.84rem;
+}
+#connBar button:disabled{opacity:.5}
+#loadMoreBar{display:none;justify-content:center;padding:9px 12px 2px;flex:none}
+#loadMoreBar.show{display:flex}
+#loadMoreBar button{
+  background:rgba(255,255,255,.85);color:#234;font-weight:800;font-size:.84rem;
+  border-radius:999px;padding:8px 18px;min-height:38px;box-shadow:0 1px 3px rgba(0,0,0,.15);
+}
+.msg .meta .sending{color:var(--amber);font-weight:800}
+.msg.failed .bubble{outline:2px solid var(--danger);outline-offset:1px}
+.failed-actions{display:flex;gap:7px;margin-top:6px;justify-content:flex-end}
+.failed-actions button{
+  background:rgba(255,255,255,.88);color:#234;font-weight:800;font-size:.8rem;
+  border-radius:999px;padding:6px 14px;min-height:34px;
+}
+.failed-actions button.retry{background:var(--green);color:#fff}
+.failed-note{font-size:.74rem;color:var(--danger);font-weight:700;margin-top:4px;text-align:right}
+
 /* ---------- modal / toast ---------- */
 .overlay{
   position:fixed;inset:0;background:rgba(10,18,13,.5);display:none;align-items:flex-end;justify-content:center;z-index:50;
@@ -477,6 +506,7 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
         <button class="iconbtn" id="boardBtn" aria-label="共有ホワイトボード"></button>
         <button class="iconbtn" id="infoBtn" aria-label="メンバー・設定"></button>
       </div>
+      <div id="loadMoreBar"><button id="loadMoreBtn" type="button">もっと前のメッセージを見る</button></div>
       <div id="messages" aria-live="polite"></div>
       <div class="composer-wrap">
         <div id="stampTray">
@@ -574,6 +604,7 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
       <button class="btn ghost" data-close>閉じる</button>
       <button class="btn" id="saveSettingsBtn">保存する</button>
     </div>
+    <button class="btn ghost" id="settingsReconnectBtn" style="width:100%;margin-top:10px">同期を直す（再接続する）</button>
     <button class="btn ghost" id="logoutBtn" style="width:100%;margin-top:10px;color:var(--danger)">ログアウト</button>
   </div>
 </div>
@@ -611,7 +642,7 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
 <div class="overlay" id="msgSearchModal">
   <div class="sheet" role="dialog" aria-label="トーク内検索">
     <h2>トーク内を検索</h2>
-    <p class="sub">このトークのメッセージから言葉を探します。結果を押すとその場所へ飛びます。</p>
+    <p class="sub">読み込んでいる範囲（最近のメッセージ）から言葉を探します。古いものは「もっと前のメッセージを見る」で読み込んでから探してね。結果を押すとその場所へ飛びます。</p>
     <div class="field"><input id="msgSearchInput" placeholder="探したい言葉" autocomplete="off"></div>
     <div id="msgSearchResults"></div>
     <div class="actions"><button class="btn ghost" data-close>閉じる</button></div>
@@ -642,6 +673,7 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
 </div>
 
 <div class="overlay" id="imgViewer"><img id="imgViewerImg" alt="送られた画像"></div>
+<div id="connBar" role="status"><span id="connText"></span><button id="connReconnectBtn" type="button">再接続</button></div>
 <div id="toast" role="status"></div>
 
 <script>
@@ -903,13 +935,113 @@ var settingsColor="";
 var settingsPhoto="", settingsTheme="auto";
 var groupIconPhoto="", groupIconTarget="create";
 var replyState=null, lastMsgs=[];
-var userCacheAt={};
+var userCacheAt={}, userFetchInFlight={};
+var authReadyUid=null;
+var MSG_PAGE=80, msgLimit=MSG_PAGE;
+var msgEls={}, msgSigs={}, dateEls={}, failedEls={};
+var failedByConv={}, failedSeq=0, prevLastMsgId=null, loadMoreAnchor=null;
+var renderSeq={talks:0,friends:0,head:0};
+var lastTalksHTML=null, lastFriendsHTML=null, lastSearchHTML=null, lastHeadSig="";
+var markReadKey="";
+var conn={lastServerAt:0,pendingSince:0,pending:{},fromCache:{},cacheSince:0,reconnecting:false,
+          lastReconnectAt:0,listenerError:false,hiddenAt:0,startedAt:0};
+var listenerAttempts={}, listenerRetryTimers={};
 
 function show(id){
   ["setupScreen","authScreen","appScreen"].forEach(function(s){
     $(s).classList.toggle("hidden", s!==id);
   });
 }
+
+/* ---------- connection status / reconnect ---------- */
+function noteSnapshot(snap, kind){
+  if (!snap || !snap.metadata) return;
+  if (!snap.metadata.fromCache) conn.lastServerAt=Date.now();
+  conn.fromCache[kind]=!!snap.metadata.fromCache;
+  var anyCache=false;
+  for (var k in conn.fromCache) if (conn.fromCache[k]) anyCache=true;
+  if (anyCache){ if (!conn.cacheSince) conn.cacheSince=Date.now(); }
+  else conn.cacheSince=0;
+  /* 送信待ちの表示は、相手に届くもの（メッセージと線）だけを対象にする */
+  if (kind==="messages" || kind==="strokes"){
+    conn.pending[kind]=!!snap.metadata.hasPendingWrites;
+    var any=false;
+    for (var k2 in conn.pending) if (conn.pending[k2]) any=true;
+    if (any){ if (!conn.pendingSince) conn.pendingSince=Date.now(); }
+    else conn.pendingSince=0;
+  }
+}
+function clearListenerErrorIfOk(){
+  for (var k in listenerAttempts) if (listenerAttempts[k]>0) return;
+  conn.listenerError=false;
+}
+function updateConnUI(){
+  var bar=$("connBar"); if (!bar) return;
+  if (!me || !db){ bar.classList.remove("show"); return; }
+  var now=Date.now(), msg="", showBtn=true;
+  if (conn.reconnecting){ msg="再接続しています…"; showBtn=false; }
+  else if (navigator.onLine===false) msg="オフラインです。つながったら自動で送ります";
+  else if (conn.listenerError) msg="同期が止まっています。再接続してみてね";
+  else if (conn.pendingSince && now-conn.pendingSince>4000)
+    msg="送信中です。相手にはまだ届いていません";
+  else if (conn.cacheSince && now-conn.cacheSince>8000 &&
+           document.visibilityState==="visible")
+    msg="同期が遅れているみたいです";
+  else if (!conn.lastServerAt && conn.startedAt && now-conn.startedAt>12000)
+    msg="つながりにくいみたいです";
+  if (!msg){ bar.classList.remove("show"); return; }
+  $("connText").textContent=msg;
+  $("connReconnectBtn").classList.toggle("hidden", !showBtn);
+  bar.classList.add("show");
+}
+setInterval(updateConnUI, 2000);
+function scheduleListenerRetry(kind, fn){
+  var attempts=(listenerAttempts[kind]||0)+1;
+  listenerAttempts[kind]=attempts;
+  conn.listenerError=true; updateConnUI();
+  if (attempts>5) return;
+  var delays=[2000,5000,10000,20000,30000];
+  clearTimeout(listenerRetryTimers[kind]);
+  listenerRetryTimers[kind]=setTimeout(fn, delays[attempts-1]);
+}
+function relistenAll(){
+  for (var k in listenerRetryTimers) clearTimeout(listenerRetryTimers[k]);
+  listenerAttempts={}; conn.listenerError=false;
+  if (!me) return;
+  listenFriendships(); listenConversations();
+  if (currentConvId) listenMessages({keep:true});
+  if (boardConvId && $("boardView").classList.contains("open")) listenBoard();
+}
+function forceReconnect(manual){
+  if (!db || conn.reconnecting) return;
+  var now=Date.now();
+  if (!manual && now-conn.lastReconnectAt<20000) return;
+  conn.reconnecting=true; conn.lastReconnectAt=now; updateConnUI();
+  db.disableNetwork().then(function(){ return db.enableNetwork(); })
+    .then(function(){
+      conn.reconnecting=false; relistenAll(); updateConnUI();
+      if (manual) toast("再接続を試しました");
+    })
+    .catch(function(){
+      conn.reconnecting=false; relistenAll(); updateConnUI();
+      if (manual) toast("再接続を試しました");
+    });
+}
+$("connReconnectBtn").addEventListener("click", function(){ forceReconnect(true); });
+$("settingsReconnectBtn").addEventListener("click", function(){
+  closeModal("settingsModal"); forceReconnect(true);
+});
+window.addEventListener("online", function(){ updateConnUI(); forceReconnect(false); });
+window.addEventListener("offline", updateConnUI);
+document.addEventListener("visibilitychange", function(){
+  if (document.visibilityState==="hidden"){ conn.hiddenAt=Date.now(); return; }
+  /* 裏に回っている間に通信が切れたままになることがあるので、戻ったら張り直す */
+  if (conn.hiddenAt && Date.now()-conn.hiddenAt>20000) forceReconnect(false);
+  conn.hiddenAt=0; updateConnUI();
+});
+window.addEventListener("pageshow", function(e){
+  if (e.persisted) forceReconnect(false);
+});
 
 /* ---------- firebase init / setup ---------- */
 function parseConfig(text){
@@ -921,13 +1053,27 @@ function parseConfig(text){
   });
   return cfg;
 }
+var firebaseStarted=false;
 function startFirebase(cfg){
   if (typeof firebase==="undefined") throw new Error("通信ライブラリを読み込めませんでした。電波のいい所で再読み込みしてね。");
   if (!cfg || !cfg.apiKey || !cfg.projectId || !cfg.appId)
     throw new Error("設定コードが読み取れませんでした。firebaseConfig の部分をまるごと貼り付けてね。");
+  if (firebaseStarted){ show("authScreen"); return; }
+  firebaseStarted=true;
   if (!firebase.apps.length) firebase.initializeApp(cfg);
   auth=firebase.auth(); db=firebase.firestore();
-  auth.onAuthStateChanged(onAuthChanged);
+  /* 一部の回線では通常のストリーミング接続が詰まることがあるため、
+     詰まる回線では自動でロングポーリングに切り替える */
+  try{ db.settings({experimentalAutoDetectLongPolling:true, merge:true}); }catch(e){}
+  /* 端末にキャッシュと送信待ちを持たせる。タブを閉じたり電波が切れたりしても
+     送りかけが消えず、次に開いたときに続きが送られる */
+  var ready;
+  try{ ready=db.enablePersistence({synchronizeTabs:true}).catch(function(){}); }
+  catch(e){ ready=Promise.resolve(); }
+  var timeout=new Promise(function(res){ setTimeout(res, 3000); });
+  Promise.race([ready, timeout]).then(function(){
+    auth.onAuthStateChanged(onAuthChanged);
+  });
   show("authScreen");
 }
 $("rulesText").value=FIRESTORE_RULES;
@@ -987,22 +1133,46 @@ $("authForm").addEventListener("submit", function(ev){
 });
 function onAuthChanged(user){
   if (!user){
-    me=null; myProfile=null;
+    me=null; myProfile=null; authReadyUid=null;
     [unsubF,unsubC,unsubM,unsubB].forEach(function(u){ if(u) u(); });
     unsubF=unsubC=unsubM=unsubB=null;
+    for (var k in listenerRetryTimers) clearTimeout(listenerRetryTimers[k]);
+    listenerAttempts={}; conn.listenerError=false; conn.pending={};
+    conn.pendingSince=0; conn.lastServerAt=0; conn.startedAt=0;
+    conn.fromCache={}; conn.cacheSince=0;
     friendships=[]; conversations=[]; currentConvId=null; currentConv=null;
-    userCache={}; userCacheAt={}; replyState=null; lastMsgs=[];
+    userCache={}; userCacheAt={}; userFetchInFlight={};
+    replyState=null; lastMsgs=[]; failedByConv={};
+    lastTalksHTML=null; lastFriendsHTML=null; lastSearchHTML=null; lastHeadSig="";
+    clearMsgDOM(); resetBoardState();
     applyTheme("auto");
     document.body.classList.remove("chat-open");
+    updateConnUI();
     show("authScreen");
     return;
   }
+  if (authReadyUid===user.uid && me && me.uid===user.uid) return;
   me=user;
-  ensureProfile().then(function(){
-    show("appScreen");
-    renderMe(); renderCustomStamps();
-    listenFriendships(); listenConversations();
-  }).catch(function(e){ toast(authErrorJa(e)); });
+  var attempt=0;
+  (function tryProfile(){
+    attempt++;
+    ensureProfile().then(function(){
+      if (!me || me.uid!==user.uid) return;
+      authReadyUid=user.uid;
+      conn.startedAt=Date.now(); conn.lastServerAt=0;
+      show("appScreen");
+      renderMe(); renderCustomStamps();
+      listenFriendships(); listenConversations();
+      updateConnUI();
+    }).catch(function(e){
+      if (!me || me.uid!==user.uid) return;
+      if (attempt<3){ setTimeout(tryProfile, 1500*attempt); return; }
+      var err=$("authErr");
+      err.textContent="プロフィールを読み込めませんでした："+authErrorJa(e)+" 電波を確認して再読み込みしてね。";
+      err.classList.remove("hidden");
+      show("authScreen");
+    });
+  })();
 }
 function ensureProfile(){
   var ref=db.collection("users").doc(me.uid);
@@ -1024,7 +1194,7 @@ function saveProfile(name, color, extra){
   if (extra) Object.assign(data, extra);
   return db.collection("users").doc(me.uid).set(data,{merge:true}).then(function(){
     myProfile=Object.assign({}, myProfile||{}, data, {uid:me.uid});
-    userCache[me.uid]=myProfile;
+    userCache[me.uid]=myProfile; userCacheAt[me.uid]=Date.now();
     if (me.updateProfile) me.updateProfile({displayName:name}).catch(function(){});
   });
 }
@@ -1041,15 +1211,18 @@ function renderMe(){
   applyTheme(myProfile.theme);
 }
 function fetchUser(uid){
-  if (userCache[uid] && Date.now()-(userCacheAt[uid]||0)<45000)
+  if (userCache[uid] && Date.now()-(userCacheAt[uid]||0)<120000)
     return Promise.resolve(userCache[uid]);
-  return db.collection("users").doc(uid).get().then(function(snap){
+  if (userFetchInFlight[uid]) return userFetchInFlight[uid];
+  var p=db.collection("users").doc(uid).get().then(function(snap){
     var u=snap.exists? snap.data() : {name:"（退会したユーザー）"};
     u.uid=uid; userCache[uid]=u; userCacheAt[uid]=Date.now(); return u;
   }).catch(function(){
     if (userCache[uid]) return userCache[uid];
     var u={uid:uid,name:"…"}; userCache[uid]=u; userCacheAt[uid]=Date.now(); return u;
-  });
+  }).then(function(u){ delete userFetchInFlight[uid]; return u; });
+  userFetchInFlight[uid]=p;
+  return p;
 }
 function fetchUsers(uids){
   return Promise.all(uids.map(fetchUser)).then(function(list){
@@ -1085,21 +1258,37 @@ function acceptedFriends(){
 }
 function listenFriendships(){
   if (unsubF) unsubF();
-  unsubF=db.collection("friendships").where("members","array-contains",me.uid)
-    .onSnapshot(function(snap){
+  var uid=me.uid, first=true;
+  unsubF=db.collection("friendships").where("members","array-contains",uid)
+    .onSnapshot({includeMetadataChanges:true}, function(snap){
+      if (!me || me.uid!==uid) return;
+      noteSnapshot(snap,"friendships");
+      listenerAttempts.friendships=0; clearListenerErrorIfOk();
+      if (!first && snap.docChanges().length===0){ updateConnUI(); return; }
+      first=false;
       friendships=snap.docs.map(function(d){ var x=d.data(); x.id=d.id; return x; });
       var incoming=friendships.filter(function(f){ return f.status==="pending"&&f.requestedBy!==me.uid; }).length;
       var badge=$("reqBadge");
       badge.textContent=incoming; badge.classList.toggle("hidden", incoming===0);
       renderFriends(); renderSearchResults(lastSearch);
-    }, function(e){ toast("フレンド情報を読み込めませんでした："+authErrorJa(e)); });
+      updateConnUI();
+    }, function(e){
+      if (!me || me.uid!==uid) return;
+      if (!listenerAttempts.friendships)
+        toast("フレンド情報を読み込めませんでした："+authErrorJa(e));
+      scheduleListenerRetry("friendships", function(){
+        if (me && me.uid===uid) listenFriendships();
+      });
+    });
 }
 function renderFriends(){
+  var seq=++renderSeq.friends;
   var incoming=friendships.filter(function(f){ return f.status==="pending"&&f.requestedBy!==me.uid; });
   var outgoing=friendships.filter(function(f){ return f.status==="pending"&&f.requestedBy===me.uid; });
   var friends=acceptedFriends();
   var uids=incoming.concat(outgoing).map(function(f){ return otherOf(f.members); }).concat(friends);
   fetchUsers(uids).then(function(map){
+    if (seq!==renderSeq.friends || !me) return;
     var html="";
     if (incoming.length){
       html+='<div class="sec-title">フレンド申請が届いています</div>';
@@ -1107,8 +1296,8 @@ function renderFriends(){
         var u=map[otherOf(f.members)];
         html+='<div class="row" style="cursor:default">'+avatarHTML(u)
           +'<div class="grow"><div class="t">'+esc(u.name)+'</div><div class="s">フレンドになりたいそうです</div></div>'
-          +'<button class="btn small" data-accept="'+f.id+'">承認</button>'
-          +'<button class="btn ghost small" data-decline="'+f.id+'">断る</button></div>';
+          +'<button class="btn small" data-accept="'+esc(f.id)+'">承認</button>'
+          +'<button class="btn ghost small" data-decline="'+esc(f.id)+'">断る</button></div>';
       });
     }
     html+='<div class="sec-title">フレンド（'+friends.length+'人）</div>';
@@ -1116,7 +1305,7 @@ function renderFriends(){
       html+='<div class="empty"><div class="big">まだフレンドがいません</div>「さがす」で名前を検索して申請してみてね。</div>';
     friends.forEach(function(uid){
       var u=map[uid];
-      html+='<button class="row" data-dm="'+uid+'">'+avatarHTML(u)
+      html+='<button class="row" data-dm="'+esc(uid)+'">'+avatarHTML(u)
         +'<div class="grow"><div class="t">'+esc(u.name)+'</div><div class="s">'+esc(u.status||"タップでトークを開く")+'</div></div></button>';
     });
     if (outgoing.length){
@@ -1125,9 +1314,11 @@ function renderFriends(){
         var u=map[otherOf(f.members)];
         html+='<div class="row" style="cursor:default">'+avatarHTML(u)
           +'<div class="grow"><div class="t">'+esc(u.name)+'</div><div class="s">承認待ち…</div></div>'
-          +'<button class="btn ghost small" data-decline="'+f.id+'">取り消す</button></div>';
+          +'<button class="btn ghost small" data-decline="'+esc(f.id)+'">取り消す</button></div>';
       });
     }
+    if (html===lastFriendsHTML) return;
+    lastFriendsHTML=html;
     $("friendList").innerHTML=html;
     bindFriendButtons($("friendList"));
   });
@@ -1163,49 +1354,68 @@ function bindFriendButtons(root){
 
 /* ---------- search ---------- */
 var lastSearch=[], searchSeq=0;
+var searchTimer=null;
 $("searchInput").addEventListener("input", function(){
   var q=this.value.trim(), seq=++searchSeq;
+  clearTimeout(searchTimer);
   if (!q){ lastSearch=[]; renderSearchResults([]); return; }
-  var nq=normalizeName(q);
-  var gram=nq.length>=2? nq.slice(0,2) : nq;
-  db.collection("users").where("grams","array-contains",gram).limit(30).get()
-    .then(function(snap){
-      if (seq!==searchSeq) return;
-      lastSearch=snap.docs.map(function(d){ var u=d.data(); u.uid=d.id; userCache[d.id]=u; return u; })
-        .filter(function(u){ return u.uid!==me.uid && normalizeName(u.name).indexOf(nq)>=0; })
-        .sort(function(a,b){ return a.name.localeCompare(b.name,"ja"); });
-      renderSearchResults(lastSearch);
-    })
-    .catch(function(e){ toast("検索できませんでした："+authErrorJa(e)); });
+  searchTimer=setTimeout(function(){
+    if (seq!==searchSeq) return;
+    var nq=normalizeName(q);
+    var gram=nq.length>=2? nq.slice(0,2) : nq;
+    db.collection("users").where("grams","array-contains",gram).limit(30).get()
+      .then(function(snap){
+        if (seq!==searchSeq) return;
+        lastSearch=snap.docs.map(function(d){
+            var u=d.data(); u.uid=d.id;
+            userCache[d.id]=u; userCacheAt[d.id]=Date.now(); return u;
+          })
+          .filter(function(u){ return u.uid!==me.uid && normalizeName(u.name).indexOf(nq)>=0; })
+          .sort(function(a,b){ return a.name.localeCompare(b.name,"ja"); });
+        renderSearchResults(lastSearch);
+      })
+      .catch(function(e){ toast("検索できませんでした："+authErrorJa(e)); });
+  }, 250);
 });
 function renderSearchResults(list){
   var box=$("searchResults");
   if (!$("searchInput").value.trim()){
+    lastSearchHTML=null;
     box.innerHTML='<div class="empty"><div class="big">名前でフレンドをさがそう</div>相手が登録した名前を入れると、途中まででも出てきます。</div>';
     return;
   }
   if (!list.length){
+    lastSearchHTML=null;
     box.innerHTML='<div class="empty"><div class="big">見つかりませんでした</div>名前の表記が合っているか確認してね。<br>相手がまだ登録していない可能性もあります。</div>';
     return;
   }
-  box.innerHTML=list.map(function(u){
+  var html=list.map(function(u){
     var f=friendshipWith(u.uid), action="";
-    if (f && f.status==="accepted") action='<button class="btn small" data-dm="'+u.uid+'">トーク</button>';
+    if (f && f.status==="accepted") action='<button class="btn small" data-dm="'+esc(u.uid)+'">トーク</button>';
     else if (f && f.requestedBy===me.uid) action='<span class="s" style="color:var(--sub);font-size:.83rem">申請中</span>';
-    else if (f) action='<button class="btn small" data-accept="'+f.id+'">承認する</button>';
-    else action='<button class="btn small" data-request="'+u.uid+'">フレンド申請</button>';
+    else if (f) action='<button class="btn small" data-accept="'+esc(f.id)+'">承認する</button>';
+    else action='<button class="btn small" data-request="'+esc(u.uid)+'">フレンド申請</button>';
     return '<div class="row" style="cursor:default">'+avatarHTML(u)
       +'<div class="grow"><div class="t">'+esc(u.name)+'</div>'
       +(u.status? '<div class="s">'+esc(u.status)+'</div>' : "")+'</div>'+action+'</div>';
   }).join("");
+  if (html===lastSearchHTML) return;
+  lastSearchHTML=html;
+  box.innerHTML=html;
   bindFriendButtons(box);
 }
 
 /* ---------- conversations ---------- */
 function listenConversations(){
   if (unsubC) unsubC();
-  unsubC=db.collection("conversations").where("members","array-contains",me.uid)
-    .onSnapshot(function(snap){
+  var uid=me.uid, first=true;
+  unsubC=db.collection("conversations").where("members","array-contains",uid)
+    .onSnapshot({includeMetadataChanges:true}, function(snap){
+      if (!me || me.uid!==uid) return;
+      noteSnapshot(snap,"conversations");
+      listenerAttempts.conversations=0; clearListenerErrorIfOk();
+      if (!first && snap.docChanges().length===0){ updateConnUI(); return; }
+      first=false;
       conversations=snap.docs.map(function(d){ var x=d.data(); x.id=d.id; return x; })
         .sort(function(a,b){
           var pa=(a.pinnedBy||[]).indexOf(me.uid)>=0?1:0;
@@ -1219,7 +1429,15 @@ function listenConversations(){
         if (cur){ currentConv=cur; renderChatHead(); maybeMarkRead(); }
         else if (currentConv){ closeChat(); toast("このトークから外れました"); }
       }
-    }, function(e){ toast("トークを読み込めませんでした："+authErrorJa(e)); });
+      updateConnUI();
+    }, function(e){
+      if (!me || me.uid!==uid) return;
+      if (!listenerAttempts.conversations)
+        toast("トークを読み込めませんでした："+authErrorJa(e));
+      scheduleListenerRetry("conversations", function(){
+        if (me && me.uid===uid) listenConversations();
+      });
+    });
 }
 function convTitle(c, map){
   if (c.type==="group") return c.name||"グループ";
@@ -1254,9 +1472,11 @@ function togglePin(cid){
     .catch(function(e){ toast(authErrorJa(e)); });
 }
 function renderTalks(){
+  var seq=++renderSeq.talks;
   var uids=[];
   conversations.forEach(function(c){ c.members.forEach(function(u){ if(uids.indexOf(u)<0) uids.push(u); }); });
   fetchUsers(uids).then(function(map){
+    if (seq!==renderSeq.talks || !me) return;
     var box=$("talkList");
     var totalUnread=0;
     conversations.forEach(function(c){
@@ -1266,22 +1486,26 @@ function renderTalks(){
     tb.textContent=totalUnread>99? "99+" : totalUnread;
     tb.classList.toggle("hidden", totalUnread===0);
     if (!conversations.length){
-      box.innerHTML='<div class="empty"><div class="big">まだトークがありません</div>「さがす」でフレンドを見つけて、話しかけてみてね。</div>';
+      var emptyHtml='<div class="empty"><div class="big">まだトークがありません</div>「さがす」でフレンドを見つけて、話しかけてみてね。</div>';
+      if (emptyHtml!==lastTalksHTML){ lastTalksHTML=emptyHtml; box.innerHTML=emptyHtml; }
       return;
     }
-    box.innerHTML=conversations.map(function(c){
+    var html=conversations.map(function(c){
       var unread=c.id!==currentConvId? unreadCountOf(c) : 0;
       var pinned=(c.pinnedBy||[]).indexOf(me.uid)>=0;
-      return '<div class="row"><button class="row-main" data-conv="'+c.id+'">'+convAvatar(c,map)
+      return '<div class="row"><button class="row-main" data-conv="'+esc(c.id)+'">'+convAvatar(c,map)
         +'<span class="grow"><span class="t" style="display:flex">'+esc(convTitle(c,map))
         +(c.type==="group"? ' <span style="color:var(--sub);font-size:.76rem;font-weight:500">('+c.members.length+')</span>':"")
         +'</span><span class="s" style="display:block">'+esc(c.lastMessage||"")+'</span></span></button>'
         +'<span class="right"><span class="time">'+fmtListTime(c.lastAt)+'</span>'
         +(unread? '<span class="unread-badge" aria-label="未読'+unread+'件">'+(unread>99?"99+":unread)+'</span>':"")
         +'</span>'
-        +'<button class="pinbtn'+(pinned?" on":"")+'" data-pin="'+c.id+'" aria-label="'+(pinned?"ピン留めを外す":"ピン留めする")+'" aria-pressed="'+pinned+'">'+ICONS.pin+'</button>'
+        +'<button class="pinbtn'+(pinned?" on":"")+'" data-pin="'+esc(c.id)+'" aria-label="'+(pinned?"ピン留めを外す":"ピン留めする")+'" aria-pressed="'+pinned+'">'+ICONS.pin+'</button>'
         +'</div>';
     }).join("");
+    if (html===lastTalksHTML) return;
+    lastTalksHTML=html;
+    box.innerHTML=html;
     box.querySelectorAll("[data-conv]").forEach(function(b){
       b.addEventListener("click", function(){
         var c=conversations.filter(function(x){ return x.id===b.dataset.conv; })[0];
@@ -1315,9 +1539,32 @@ function openDM(uid){
 }
 
 /* ---------- chat view ---------- */
+function clearMsgDOM(){
+  var box=$("messages"); if (box) box.innerHTML="";
+  msgEls={}; msgSigs={}; dateEls={}; failedEls={};
+}
 function openConversation(c){
+  if (currentConvId===c.id && currentConv){
+    /* 同じトークを開き直してもリスナーを張り直さない */
+    currentConv=c;
+    $("noChat").classList.add("hidden");
+    $("chatView").classList.remove("hidden");
+    if ($("boardView").classList.contains("open")){
+      $("boardView").classList.remove("open");
+      if (unsubB) unsubB(); unsubB=null; resetBoardState();
+    }
+    document.body.classList.add("chat-open");
+    renderChatHead(); maybeMarkRead();
+    return;
+  }
   currentConvId=c.id; currentConv=c;
   if (typeof clearReply==="function") clearReply();
+  if (unsubB) unsubB(); unsubB=null; resetBoardState();
+  msgLimit=MSG_PAGE; lastMsgs=[]; prevLastMsgId=null; loadMoreAnchor=null;
+  markReadKey=""; lastHeadSig="";
+  clearMsgDOM();
+  $("loadMoreBar").classList.remove("show");
+  $("messages").innerHTML='<div class="sys-msg"><span>読み込んでいます…</span></div>';
   $("noChat").classList.add("hidden");
   $("chatView").classList.remove("hidden");
   $("boardView").classList.remove("open");
@@ -1328,6 +1575,10 @@ function openConversation(c){
 function closeChat(){
   currentConvId=null; currentConv=null;
   if (unsubM) unsubM(); if (unsubB) unsubB(); unsubM=unsubB=null;
+  resetBoardState();
+  lastMsgs=[]; prevLastMsgId=null; loadMoreAnchor=null; markReadKey="";
+  clearMsgDOM();
+  $("loadMoreBar").classList.remove("show");
   $("chatView").classList.add("hidden");
   $("boardView").classList.remove("open");
   $("noChat").classList.remove("hidden");
@@ -1337,38 +1588,105 @@ function closeChat(){
 $("backBtn").addEventListener("click", closeChat);
 function renderChatHead(){
   if (!currentConv) return;
-  fetchUsers(currentConv.members).then(function(map){
-    if (!currentConv) return;
-    $("chatTitle").textContent=convTitle(currentConv,map);
-    $("chatAvatar").innerHTML=convAvatar(currentConv,map,"sm");
-    var other=currentConv.type!=="group"? map[otherOf(currentConv.members)] : null;
-    $("chatSub").textContent=currentConv.type==="group"
-      ? currentConv.members.length+"人のグループ"
+  var seq=++renderSeq.head, conv=currentConv;
+  fetchUsers(conv.members).then(function(map){
+    if (seq!==renderSeq.head || !currentConv || currentConv.id!==conv.id) return;
+    var title=convTitle(conv,map);
+    var avatar=convAvatar(conv,map,"sm");
+    var other=conv.type!=="group"? map[otherOf(conv.members)] : null;
+    var sub=conv.type==="group"
+      ? conv.members.length+"人のグループ"
       : ((other && other.status) || "フレンド");
-    $("boardSub").textContent=convTitle(currentConv,map)+" のみんなで同じボードに描けます";
+    var boardSub=title+" のみんなで同じボードに描けます";
+    var sig=[conv.id,title,avatar,sub,boardSub].join("|");
+    if (sig===lastHeadSig) return;
+    lastHeadSig=sig;
+    $("chatTitle").textContent=title;
+    $("chatAvatar").innerHTML=avatar;
+    $("chatSub").textContent=sub;
+    $("boardSub").textContent=boardSub;
   });
 }
 function maybeMarkRead(){
-  if (!currentConv || !currentConv.lastAt) return;
+  if (!currentConv || !currentConv.lastAt || !me) return;
   var read=(currentConv.readAt||{})[me.uid]||0;
   var unread=(currentConv.unreadCount||{})[me.uid]||0;
-  if ((currentConv.lastSender!==me.uid && read<currentConv.lastAt) || unread>0){
-    var upd={}; upd["readAt."+me.uid]=Date.now(); upd["unreadCount."+me.uid]=0;
-    db.collection("conversations").doc(currentConvId).update(upd).catch(function(){});
-  }
+  if (!((currentConv.lastSender!==me.uid && read<currentConv.lastAt) || unread>0)) return;
+  var key=currentConvId+"|"+currentConv.lastAt+"|"+unread;
+  if (key===markReadKey) return;
+  markReadKey=key;
+  var upd={}; upd["readAt."+me.uid]=Date.now(); upd["unreadCount."+me.uid]=0;
+  db.collection("conversations").doc(currentConvId).update(upd)
+    .catch(function(){ if (markReadKey===key) markReadKey=""; });
 }
-function listenMessages(){
+function isNearBottom(box){
+  return box.scrollHeight-box.scrollTop-box.clientHeight<160;
+}
+$("loadMoreBtn").addEventListener("click", function(){
+  if (!currentConvId) return;
+  var box=$("messages");
+  var firstEl=box.querySelector(".msg");
+  loadMoreAnchor={
+    id:firstEl? firstEl.getAttribute("data-mid") : null,
+    offset:firstEl? firstEl.getBoundingClientRect().top-box.getBoundingClientRect().top : 0
+  };
+  msgLimit+=MSG_PAGE;
+  var btn=$("loadMoreBtn"); btn.disabled=true; btn.textContent="読み込んでいます…";
+  listenMessages({keep:true});
+});
+function listenMessages(opts){
+  opts=opts||{};
   if (unsubM) unsubM();
-  var box=$("messages"); box.innerHTML="";
-  var first=true;
-  unsubM=db.collection("conversations").doc(currentConvId).collection("messages")
-    .orderBy("createdAt","asc").limitToLast(300)
-    .onSnapshot({serverTimestamps:"estimate"}, function(snap){
-      var nearBottom=box.scrollHeight-box.scrollTop-box.clientHeight<160;
-      renderMessages(snap.docs.map(function(d){ var m=d.data(); m.id=d.id; return m; }));
-      if (first || nearBottom) box.scrollTop=box.scrollHeight;
-      first=false; maybeMarkRead();
-    }, function(e){ toast("メッセージを読み込めませんでした："+authErrorJa(e)); });
+  var cid=currentConvId;
+  if (!cid) return;
+  var box=$("messages"), first=true;
+  /* 最新分だけを購読する。古い分は「もっと前を見る」で少しずつ広げる。
+     全件購読だと画像入りメッセージのダウンロードで初回同期が詰まる */
+  unsubM=db.collection("conversations").doc(cid).collection("messages")
+    .orderBy("createdAt","asc").limitToLast(msgLimit)
+    .onSnapshot({includeMetadataChanges:true, serverTimestamps:"estimate"}, function(snap){
+      if (cid!==currentConvId) return;
+      noteSnapshot(snap,"messages");
+      listenerAttempts.messages=0; clearListenerErrorIfOk();
+      if (!first && snap.docChanges().length===0){ updateConnUI(); return; }
+      var nearBottom=isNearBottom(box);
+      var msgs=snap.docs.map(function(d){
+        var m=d.data(); m.id=d.id;
+        m._pending=!!(d.metadata && d.metadata.hasPendingWrites);
+        return m;
+      });
+      var lastId=msgs.length? msgs[msgs.length-1].id : null;
+      var ownNew=msgs.length && msgs[msgs.length-1].senderId===me.uid &&
+                 lastId!==prevLastMsgId;
+      renderMessages(msgs);
+      var btn=$("loadMoreBtn");
+      btn.disabled=false; btn.textContent="もっと前のメッセージを見る";
+      $("loadMoreBar").classList.toggle("show", msgs.length>=msgLimit);
+      if (loadMoreAnchor){
+        var anchorEl=loadMoreAnchor.id? msgEls[loadMoreAnchor.id] : null;
+        if (anchorEl){
+          box.scrollTop+=
+            (anchorEl.getBoundingClientRect().top-box.getBoundingClientRect().top)
+            -loadMoreAnchor.offset;
+        }
+        if (!snap.metadata.fromCache) loadMoreAnchor=null;
+      } else if (first && !opts.keep){
+        box.scrollTop=box.scrollHeight;
+      } else if (nearBottom || ownNew){
+        box.scrollTop=box.scrollHeight;
+      }
+      prevLastMsgId=lastId; first=false; maybeMarkRead(); updateConnUI();
+    }, function(e){
+      if (cid!==currentConvId) return;
+      var btn=$("loadMoreBtn");
+      btn.disabled=false; btn.textContent="もっと前のメッセージを見る";
+      loadMoreAnchor=null;
+      if (!listenerAttempts.messages)
+        toast("メッセージを読み込めませんでした："+authErrorJa(e));
+      scheduleListenerRetry("messages", function(){
+        if (currentConvId===cid) listenMessages({keep:true});
+      });
+    });
 }
 function msgPreviewText(m){
   if (m.type==="image") return "画像";
@@ -1377,57 +1695,63 @@ function msgPreviewText(m){
   if (m.type==="file") return "ファイル："+(m.fileName||"ファイル");
   return m.text||"";
 }
-function renderMessages(msgs){
-  lastMsgs=msgs;
-  var box=$("messages"), html="", lastDate="";
-  if (!msgs.length){
-    box.innerHTML='<div class="sys-msg"><span>まだメッセージがありません。最初の一言を送ってみてね</span></div>';
-    return;
+function msgTimeMs(m){
+  return m.createdAt&&m.createdAt.toMillis? m.createdAt.toMillis() : Date.now();
+}
+function msgSig(m, ms){
+  var sender=userCache[m.senderId]||{};
+  return [m.type, m._pending?1:0, fmtTime(ms), sender.name||m.senderName||"",
+          (sender.photo||"").length, (sender.photo||"").slice(0,48), sender.color||"",
+          currentConv? currentConv.type : "",
+          m.replyTo? (m.replyTo.senderName+"|"+m.replyTo.text) : "",
+          m.fileName||"", m.stamp||"", m.stampLabel||""].join("|");
+}
+function msgHTML(m, ms){
+  if (m.type==="system")
+    return '<div class="sys-msg" data-mid="'+esc(m.id)+'"><span>'+esc(m.text)+'</span></div>';
+  var mine=m.senderId===me.uid;
+  var sender=userCache[m.senderId]||{uid:m.senderId,name:m.senderName||"…" };
+  var inner="";
+  if (m.type==="image"){
+    var safeImg=/^data:image\/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(m.imageData||"");
+    inner=safeImg
+      ? '<div class="bubble img-only"><img src="'+m.imageData+'" alt="送られた画像" data-view-img></div>'
+      : '<div class="bubble">（表示できない画像）</div>';
   }
-  msgs.forEach(function(m){
-    var ms=m.createdAt&&m.createdAt.toMillis? m.createdAt.toMillis() : Date.now();
-    var dstr=new Date(ms).toDateString();
-    if (dstr!==lastDate){ html+='<div class="date-sep"><span>'+fmtDate(ms)+'</span></div>'; lastDate=dstr; }
-    if (m.type==="system"){
-      html+='<div class="sys-msg"><span>'+esc(m.text)+'</span></div>'; return;
-    }
-    var mine=m.senderId===me.uid;
-    var sender=userCache[m.senderId]||{uid:m.senderId,name:m.senderName||"…" };
-    var inner="";
-    if (m.type==="image"){
-      var safeImg=/^data:image\/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(m.imageData||"");
-      inner=safeImg
-        ? '<div class="bubble img-only"><img src="'+m.imageData+'" alt="送られた画像" data-view-img></div>'
-        : '<div class="bubble">（表示できない画像）</div>';
-    }
-    else if (m.type==="stamp") inner='<div class="bubble"><div class="stamp-box">'+stampSVG(m.stamp)+'</div><div class="stamp-label">'+esc(stampLabel(m.stamp))+'</div></div>';
-    else if (m.type==="customStamp")
-      inner=validImgData(m.imageData)
-        ? '<div class="bubble"><img class="custom-stamp-img" src="'+m.imageData+'" alt="カスタムスタンプ"><div class="stamp-label">'+esc(m.stampLabel||"マイスタンプ")+'</div></div>'
-        : '<div class="bubble">（表示できないスタンプ）</div>';
-    else if (m.type==="file") inner=fileBubbleHTML(m);
-    else inner='<div class="bubble">'+esc(m.text)+'</div>';
-    var quote="";
-    if (m.replyTo && m.replyTo.senderName)
-      quote='<div class="quote"><div class="qn">'+esc(m.replyTo.senderName)+' への返信</div>'
-        +'<div class="qt">'+esc(m.replyTo.text||"")+'</div></div>';
-    html+='<div class="msg '+(mine?"me":"other")+'" data-mid="'+esc(m.id)+'">'
-      +(mine? "" : avatarHTML(sender,"sm"))
-      +'<div class="col">'
-      +(!mine && currentConv && currentConv.type==="group" ? '<div class="sender">'+esc(sender.name)+'</div>' : "")
-      +quote+inner+'</div>'
-      +'<div class="meta">'+fmtTime(ms)+'</div>'
-      +'<button class="replybtn" data-reply="'+esc(m.id)+'" aria-label="このメッセージに返信">'+ICONS.reply+'</button>'
-      +(mine? '<button class="del" data-del-msg="'+m.id+'" aria-label="このメッセージを消す">'+ICONS.trash+'</button>' : "")
-      +'</div>';
-  });
-  box.innerHTML=html;
-  box.querySelectorAll("[data-view-img]").forEach(function(img){
+  else if (m.type==="stamp") inner='<div class="bubble"><div class="stamp-box">'+stampSVG(m.stamp)+'</div><div class="stamp-label">'+esc(stampLabel(m.stamp))+'</div></div>';
+  else if (m.type==="customStamp")
+    inner=validImgData(m.imageData)
+      ? '<div class="bubble"><img class="custom-stamp-img" src="'+m.imageData+'" alt="カスタムスタンプ"><div class="stamp-label">'+esc(m.stampLabel||"マイスタンプ")+'</div></div>'
+      : '<div class="bubble">（表示できないスタンプ）</div>';
+  else if (m.type==="file") inner=fileBubbleHTML(m);
+  else inner='<div class="bubble">'+esc(m.text)+'</div>';
+  var quote="";
+  if (m.replyTo && m.replyTo.senderName)
+    quote='<div class="quote"><div class="qn">'+esc(m.replyTo.senderName)+' への返信</div>'
+      +'<div class="qt">'+esc(m.replyTo.text||"")+'</div></div>';
+  return '<div class="msg '+(mine?"me":"other")+'" data-mid="'+esc(m.id)+'">'
+    +(mine? "" : avatarHTML(sender,"sm"))
+    +'<div class="col">'
+    +(!mine && currentConv && currentConv.type==="group" ? '<div class="sender">'+esc(sender.name)+'</div>' : "")
+    +quote+inner+'</div>'
+    +'<div class="meta">'+fmtTime(ms)
+    +(mine && m._pending? '<br><span class="sending">送信中…</span>' : "")
+    +'</div>'
+    +'<button class="replybtn" data-reply="'+esc(m.id)+'" aria-label="このメッセージに返信">'+ICONS.reply+'</button>'
+    +(mine? '<button class="del" data-del-msg="'+esc(m.id)+'" aria-label="このメッセージを消す">'+ICONS.trash+'</button>' : "")
+    +'</div>';
+}
+function bindMsgEl(el){
+  el.querySelectorAll("[data-view-img]").forEach(function(img){
     img.addEventListener("click", function(){
       $("imgViewerImg").src=img.src; openModal("imgViewer");
     });
+    img.addEventListener("load", function(){
+      var box=$("messages");
+      if (isNearBottom(box)) box.scrollTop=box.scrollHeight;
+    });
   });
-  box.querySelectorAll("[data-del-msg]").forEach(function(b){
+  el.querySelectorAll("[data-del-msg]").forEach(function(b){
     b.addEventListener("click", function(){
       askConfirm("メッセージを消す","このメッセージをみんなの画面から消します。","消す",function(){
         var m=lastMsgs.filter(function(x){ return x.id===b.dataset.delMsg; })[0];
@@ -1445,7 +1769,7 @@ function renderMessages(msgs){
       });
     });
   });
-  box.querySelectorAll("[data-reply]").forEach(function(b){
+  el.querySelectorAll("[data-reply]").forEach(function(b){
     b.addEventListener("click", function(){
       var m=lastMsgs.filter(function(x){ return x.id===b.dataset.reply; })[0];
       if (!m) return;
@@ -1458,34 +1782,139 @@ function renderMessages(msgs){
       $("msgInput").focus();
     });
   });
-  bindFileButtons(box);
-  /* 名前がまだキャッシュにない人を取ってきて描き直す */
+  bindFileButtons(el);
+}
+function failedEl(entry){
+  var key=String(entry.localId);
+  if (failedEls[key]) return failedEls[key];
+  var tmp=document.createElement("div");
+  tmp.innerHTML='<div class="msg me failed" data-failed="'+key+'">'
+    +'<div class="col"><div class="bubble">'+esc(msgPreviewText(entry.data))+'</div>'
+    +'<div class="failed-note">送れませんでした：'+esc(entry.error)+'</div>'
+    +'<div class="failed-actions">'
+    +'<button class="retry" data-failed-retry="'+key+'">再送する</button>'
+    +'<button data-failed-drop="'+key+'">消す</button>'
+    +'</div></div></div>';
+  var el=tmp.firstChild;
+  el.querySelector("[data-failed-retry]").addEventListener("click", function(){
+    removeFailed(entry);
+    sendMessage(entry.data, entry.preview, entry.cid, {replyTo:entry.replyTo});
+  });
+  el.querySelector("[data-failed-drop]").addEventListener("click", function(){
+    removeFailed(entry);
+  });
+  failedEls[key]=el;
+  return el;
+}
+function removeFailed(entry){
+  var list=failedByConv[entry.cid]||[];
+  failedByConv[entry.cid]=list.filter(function(x){ return x.localId!==entry.localId; });
+  delete failedEls[String(entry.localId)];
+  if (entry.cid===currentConvId) renderMessages(lastMsgs);
+}
+function renderMessages(msgs){
+  lastMsgs=msgs;
+  var box=$("messages"), desired=[], lastDate="";
+  var failed=(currentConvId && failedByConv[currentConvId]) || [];
+  if (!msgs.length && !failed.length){
+    var tmp=document.createElement("div");
+    tmp.innerHTML='<div class="sys-msg"><span>まだメッセージがありません。最初の一言を送ってみてね</span></div>';
+    desired.push(tmp.firstChild);
+  }
+  msgs.forEach(function(m){
+    var ms=msgTimeMs(m);
+    var dstr=new Date(ms).toDateString();
+    if (dstr!==lastDate){
+      lastDate=dstr;
+      var dateKey=dstr+"|"+fmtDate(ms);
+      if (!dateEls[dateKey]){
+        var dt=document.createElement("div");
+        dt.innerHTML='<div class="date-sep"><span>'+fmtDate(ms)+'</span></div>';
+        dateEls[dateKey]=dt.firstChild;
+      }
+      desired.push(dateEls[dateKey]);
+    }
+    var sig=msgSig(m,ms);
+    if (!msgEls[m.id] || msgSigs[m.id]!==sig){
+      var t=document.createElement("div");
+      t.innerHTML=msgHTML(m,ms);
+      var el=t.firstChild;
+      bindMsgEl(el);
+      msgEls[m.id]=el; msgSigs[m.id]=sig;
+    }
+    desired.push(msgEls[m.id]);
+  });
+  failed.forEach(function(entry){ desired.push(failedEl(entry)); });
+  /* 表示範囲から外れたメッセージのDOMは捨てる（画像を持ち続けない） */
+  var liveIds={};
+  msgs.forEach(function(m){ liveIds[m.id]=1; });
+  Object.keys(msgEls).forEach(function(id){
+    if (!liveIds[id]){ delete msgEls[id]; delete msgSigs[id]; }
+  });
+  /* 既存のDOMを使い回す。画像入りメッセージを毎回作り直すと
+     base64画像の再デコードで画面も同期も詰まるため */
+  Array.prototype.slice.call(box.children).forEach(function(el){
+    if (desired.indexOf(el)<0) el.remove();
+  });
+  var cursor=box.firstChild;
+  desired.forEach(function(el){
+    if (el===cursor){ cursor=cursor.nextSibling; return; }
+    box.insertBefore(el, cursor);
+  });
   var missing=[];
   msgs.forEach(function(m){ if (!userCache[m.senderId]&&missing.indexOf(m.senderId)<0) missing.push(m.senderId); });
-  if (missing.length) fetchUsers(missing).then(function(){ if(currentConvId) renderMessages(msgs); });
+  if (missing.length){
+    var cid=currentConvId;
+    fetchUsers(missing).then(function(){
+      if (currentConvId===cid && lastMsgs===msgs) renderMessages(msgs);
+    });
+  }
 }
 function clearReply(){
   replyState=null; $("replyBar").classList.remove("open");
 }
 $("replyCancel").addEventListener("click", clearReply);
-function sendMessage(data, preview){
-  if (!currentConvId) return Promise.resolve();
+function sendMessage(data, preview, cidOverride, opts){
+  opts=opts||{};
+  var cid=cidOverride||currentConvId;
+  if (!cid || !me || !myProfile) return Promise.resolve(false);
   var msg=Object.assign({
     senderId:me.uid, senderName:myProfile.name,
     createdAt:firebase.firestore.FieldValue.serverTimestamp()
   }, data);
-  if (replyState && data.type!=="system"){ msg.replyTo=replyState; clearReply(); }
-  var convRef=db.collection("conversations").doc(currentConvId);
-  var members=currentConv? currentConv.members.slice() : [me.uid];
-  return convRef.collection("messages").add(msg).then(function(){
-    var upd={ lastMessage:preview, lastAt:Date.now(), lastSender:me.uid };
-    members.forEach(function(uid){
-      if (uid!==me.uid)
-        upd["unreadCount."+uid]=firebase.firestore.FieldValue.increment(1);
-    });
-    return convRef.update(upd);
-  }).then(function(){ return true; })
-  .catch(function(e){ toast("送れませんでした："+authErrorJa(e)); return false; });
+  if (opts.replyTo) msg.replyTo=opts.replyTo;
+  else if (!cidOverride && replyState && data.type!=="system"){
+    msg.replyTo=replyState; clearReply();
+  }
+  var convRef=db.collection("conversations").doc(cid);
+  var conv=conversations.filter(function(c){ return c.id===cid; })[0]
+        || (currentConv && currentConv.id===cid? currentConv : null);
+  var members=conv? conv.members.slice() : [me.uid];
+  var upd={ lastMessage:preview, lastAt:Date.now(), lastSender:me.uid };
+  members.forEach(function(uid){
+    if (uid!==me.uid)
+      upd["unreadCount."+uid]=firebase.firestore.FieldValue.increment(1);
+  });
+  /* メッセージ本体とトーク一覧の更新を1回の書き込みにまとめる。
+     2回に分けると送信待ちの列が倍に伸びて、後続が詰まる */
+  var batch=db.batch();
+  batch.set(convRef.collection("messages").doc(), msg);
+  batch.update(convRef, upd);
+  return batch.commit().then(function(){ return true; })
+  .catch(function(e){
+    toast("送れませんでした："+authErrorJa(e));
+    if (!opts.noFailedBubble){
+      var entry={ localId:++failedSeq, cid:cid, data:data, preview:preview,
+                  replyTo:msg.replyTo||null, error:authErrorJa(e), at:Date.now() };
+      if (!failedByConv[cid]) failedByConv[cid]=[];
+      failedByConv[cid].push(entry);
+      if (cid===currentConvId){
+        renderMessages(lastMsgs);
+        var box=$("messages"); box.scrollTop=box.scrollHeight;
+      }
+    }
+    return false;
+  });
 }
 var msgInput=$("msgInput");
 function syncComposer(){
@@ -1534,11 +1963,11 @@ msgInput.addEventListener("paste", function(e){
 function sendImageFile(file){
   if (!file || file.type.indexOf("image")!==0){ toast("画像ファイルを選んでね"); return; }
   toast("画像を送っています…");
-  fileToDataURL(file, 900, 0.72, false).then(function(data){
-    if (data.length>750000) return fileToDataURL(file, 700, 0.5, false);
+  fileToDataURL(file, 800, 0.68, false).then(function(data){
+    if (data.length>450000) return fileToDataURL(file, 640, 0.5, false);
     return data;
   }).then(function(data){
-    if (data.length>900000){ toast("画像が大きすぎて送れませんでした。ファイル送信なら送れます"); return; }
+    if (data.length>650000){ toast("画像が大きすぎて送れませんでした。ファイル送信なら送れます"); return; }
     sendMessage({type:"image",imageData:data}, "画像を送信しました");
   }).catch(function(){ toast("画像を読み込めませんでした"); });
 }
@@ -1606,9 +2035,12 @@ $("stampFile").addEventListener("change", function(){
 });
 
 /* ---------- file sending (chunked into Firestore) ---------- */
-/* アプリ側にサイズ上限は設けない。400KBずつに割って
-   conversations/{cid}/fileChunks に保存し、受信側でつなぎ直す。 */
-var CHUNK_SIZE=400*1024;
+/* アプリ側にサイズ上限は設けない。256KBずつに割って
+   conversations/{cid}/fileChunks に保存し、受信側でつなぎ直す。
+   分割を小さく・並列を少なくするのは、送信待ちの列に大きな書き込みが
+   並ぶと、その後ろのメッセージやホワイトボードまで届かなくなるため。
+   fileChunks はダウンロード／プレビューのときだけ読む（購読しない）。 */
+var CHUNK_SIZE=256*1024;
 var uploads={}; /* id -> {file,cid,fileId,totalChunks,done:{},sentBytes,status,cancelled} */
 var uploadSeq=0, uploadRunning=false;
 
@@ -1754,30 +2186,17 @@ function uploadOne(u){
     }).catch(function(e){ failed=e; });
   }
   var workers=[];
-  for (var w=0;w<Math.min(4, indices.length||1);w++) workers.push(worker());
+  for (var w=0;w<Math.min(2, indices.length||1);w++) workers.push(worker());
   return Promise.all(workers).then(function(){
     if (u.cancelled) return null;
     if (failed) throw failed;
-    var keepConv=currentConvId;
-    var finish=function(){
-      return sendMessage({
-        type:"file", fileId:u.fileId, fileName:u.file.name,
-        fileSize:u.file.size, mime:u.file.type||"application/octet-stream",
-        chunkCount:u.totalChunks
-      }, "ファイル："+u.file.name);
-    };
-    if (keepConv===u.cid) return finish();
-    /* 別のトークを開いている間に終わった場合は、元のトークへ直接送る */
-    var convRef=db.collection("conversations").doc(u.cid);
-    return convRef.collection("messages").add({
-      type:"file", fileId:u.fileId, fileName:u.file.name, fileSize:u.file.size,
-      mime:u.file.type||"application/octet-stream", chunkCount:u.totalChunks,
-      senderId:me.uid, senderName:myProfile.name,
-      createdAt:firebase.firestore.FieldValue.serverTimestamp()
-    }).then(function(){
-      return convRef.update({ lastMessage:"ファイル："+u.file.name,
-                              lastAt:Date.now(), lastSender:me.uid });
-    }).then(function(){ return true; });
+    /* 別のトークを開いている間に終わっても、元のトークへ送る。
+       失敗の表示はアップロード欄側で出すので、失敗バブルは作らない */
+    return sendMessage({
+      type:"file", fileId:u.fileId, fileName:u.file.name,
+      fileSize:u.file.size, mime:u.file.type||"application/octet-stream",
+      chunkCount:u.totalChunks
+    }, "ファイル："+u.file.name, u.cid, {noFailedBubble:true});
   }).then(function(ok){
     if (u.cancelled) return;
     if (ok===false) throw new Error("メッセージを送れませんでした");
@@ -1924,7 +2343,7 @@ $("newGroupBtn").addEventListener("click", function(){
   fetchUsers(friends).then(function(map){
     $("groupMembers").innerHTML=friends.length? friends.map(function(uid){
       var u=map[uid];
-      return '<button class="pick-row" data-pick="'+uid+'" aria-pressed="false">'+avatarHTML(u)
+      return '<button class="pick-row" data-pick="'+esc(uid)+'" aria-pressed="false">'+avatarHTML(u)
         +'<span class="grow">'+esc(u.name)+'</span><span class="check">'+ICONS.check+'</span></button>';
     }).join("") : '<div class="empty">先にフレンドを作ってね。「さがす」で名前を検索できます。</div>';
     $("groupMembers").querySelectorAll("[data-pick]").forEach(function(b){
@@ -1988,7 +2407,7 @@ function renderInfo(){
         return '<div class="row" style="cursor:default">'+avatarHTML(u)
           +'<div class="grow"><div class="t">'+esc(u.name)+'</div>'
           +(u.status? '<div class="s">'+esc(u.status)+'</div>' : "")+'</div>'
-          +'<button class="btn small" data-add-member="'+uid+'">追加</button></div>';
+          +'<button class="btn small" data-add-member="'+esc(uid)+'">追加</button></div>';
       }).join("") : '<div class="empty" style="padding:14px">追加できるフレンドがいません。</div>';
       $("infoAddMembers").querySelectorAll("[data-add-member]").forEach(function(b){
         b.addEventListener("click", function(){
@@ -2167,7 +2586,20 @@ function renderMsgSearch(q){
 /* ---------- shared whiteboard ---------- */
 var BOARD_W=1000, BOARD_H=700;
 var boardColor="#222222", boardSize=5, erasing=false;
-var strokes=[], drawing=null, lastStrokeSync=0;
+var strokes=[], drawing=null;
+var strokesMap={}, boardConvId=null, boardDrawQueued=false, lastStrokeTime=0;
+function resetBoardState(){
+  strokes=[]; strokesMap={}; boardConvId=null; drawing=null;
+}
+function nextStrokeTime(){
+  lastStrokeTime=Math.max(Date.now(), lastStrokeTime+1);
+  return lastStrokeTime;
+}
+function queueDrawBoard(){
+  if (boardDrawQueued) return;
+  boardDrawQueued=true;
+  requestAnimationFrame(function(){ boardDrawQueued=false; drawBoard(); });
+}
 var BOARD_COLORS=["#222222","#e5484d","#2f9eef","#06c755","#f5a623","#9b6bff","#ff5c8a"];
 $("boardColors").innerHTML=BOARD_COLORS.map(function(c){
   return '<button class="swatch'+(c===boardColor?" on":"")+'" data-bcolor="'+c+'" style="background:'+c+'" aria-label="ペンの色"></button>';
@@ -2203,7 +2635,7 @@ $("boardBtn").addEventListener("click", function(){
 $("boardBackBtn").addEventListener("click", function(){
   $("boardView").classList.remove("open");
   $("chatView").classList.remove("hidden");
-  if (unsubB) unsubB(); unsubB=null;
+  if (unsubB) unsubB(); unsubB=null; resetBoardState();
 });
 function fitCanvas(){
   var stage=document.querySelector(".board-stage"), canvas=$("boardCanvas");
@@ -2236,12 +2668,42 @@ function drawStroke(ctx,s){
 }
 function listenBoard(){
   if (unsubB) unsubB();
-  unsubB=db.collection("conversations").doc(currentConvId).collection("strokes")
+  var cid=currentConvId;
+  if (!cid) return;
+  boardConvId=cid;
+  strokesMap={}; strokes=[];
+  drawBoard();
+  unsubB=db.collection("conversations").doc(cid).collection("strokes")
     .orderBy("createdAt","asc")
-    .onSnapshot(function(snap){
-      strokes=snap.docs.map(function(d){ var s=d.data(); s.id=d.id; return s; });
-      drawBoard();
-    }, function(e){ toast("ホワイトボードを読み込めませんでした："+authErrorJa(e)); });
+    .onSnapshot({includeMetadataChanges:true}, function(snap){
+      if (cid!==currentConvId || boardConvId!==cid) return;
+      noteSnapshot(snap,"strokes");
+      listenerAttempts.strokes=0; clearListenerErrorIfOk();
+      var changes=snap.docChanges();
+      if (!changes.length){ updateConnUI(); return; }
+      /* 変わった線だけを取り込む。全件を作り直すと線が増えるほど重くなる */
+      changes.forEach(function(ch){
+        if (ch.type==="removed") delete strokesMap[ch.doc.id];
+        else{
+          var st=ch.doc.data(); st.id=ch.doc.id;
+          strokesMap[ch.doc.id]=st;
+        }
+      });
+      strokes=Object.keys(strokesMap).map(function(k){ return strokesMap[k]; })
+        .sort(function(a,b){
+          return (a.createdAt-b.createdAt) || (a.id<b.id? -1 : 1);
+        });
+      queueDrawBoard();
+      updateConnUI();
+    }, function(e){
+      if (cid!==currentConvId || boardConvId!==cid) return;
+      if (!listenerAttempts.strokes)
+        toast("ホワイトボードを読み込めませんでした："+authErrorJa(e));
+      scheduleListenerRetry("strokes", function(){
+        if (currentConvId===cid && $("boardView").classList.contains("open"))
+          listenBoard();
+      });
+    });
 }
 function boardPos(e){
   var r=$("boardCanvas").getBoundingClientRect();
@@ -2249,36 +2711,77 @@ function boardPos(e){
            Math.round((e.clientY-r.top)/r.height*BOARD_H) ];
 }
 var canvasEl=$("boardCanvas");
+function drawSegment(color, size, p1, p2){
+  var ctx=canvasEl.getContext("2d");
+  ctx.strokeStyle=color; ctx.fillStyle=color; ctx.lineWidth=size;
+  ctx.lineCap="round"; ctx.lineJoin="round";
+  if (p1[0]===p2[0] && p1[1]===p2[1]){
+    ctx.beginPath(); ctx.arc(p1[0],p1[1],size/2,0,Math.PI*2); ctx.fill(); return;
+  }
+  ctx.beginPath(); ctx.moveTo(p1[0],p1[1]); ctx.lineTo(p2[0],p2[1]); ctx.stroke();
+}
+function startStrokeSegment(point){
+  var ref=db.collection("conversations").doc(currentConvId).collection("strokes").doc();
+  return { id:ref.id, ref:ref, authorId:me.uid,
+           color:erasing? "#ffffff" : boardColor,
+           size:erasing? boardSize*4 : boardSize,
+           points:[point], createdAt:nextStrokeTime(),
+           syncing:false, dirty:false, finalWanted:false, lastSyncAt:0 };
+}
 canvasEl.addEventListener("pointerdown", function(e){
   if (!currentConvId) return;
   canvasEl.setPointerCapture(e.pointerId);
-  var ref=db.collection("conversations").doc(currentConvId).collection("strokes").doc();
-  drawing={ id:ref.id, ref:ref, authorId:me.uid,
-            color:erasing? "#ffffff" : boardColor,
-            size:erasing? boardSize*4 : boardSize,
-            points:[boardPos(e)], createdAt:Date.now() };
-  lastStrokeSync=0; syncStroke(); drawBoard();
+  drawing=startStrokeSegment(boardPos(e));
+  drawSegment(drawing.color, drawing.size, drawing.points[0], drawing.points[0]);
+  syncStroke(drawing, false);
 });
 canvasEl.addEventListener("pointermove", function(e){
   if (!drawing) return;
   var p=boardPos(e), last=drawing.points[drawing.points.length-1];
   if (Math.hypot(p[0]-last[0],p[1]-last[1])<4) return;
-  drawing.points.push(p); drawBoard();
-  if (Date.now()-lastStrokeSync>280) syncStroke();
+  drawing.points.push(p);
+  drawSegment(drawing.color, drawing.size, last, p);
+  if (drawing.points.length>=240){
+    /* 1本の線のドキュメントを大きくしすぎない。続きは新しい線として描く */
+    var color=drawing.color, size=drawing.size;
+    syncStroke(drawing, true);
+    drawing=startStrokeSegment(p);
+    drawing.color=color; drawing.size=size;
+    syncStroke(drawing, false);
+    return;
+  }
+  if (Date.now()-drawing.lastSyncAt>500) syncStroke(drawing, false);
 });
 function endStroke(){
   if (!drawing) return;
-  syncStroke(true); drawing=null;
+  syncStroke(drawing, true); drawing=null;
 }
 canvasEl.addEventListener("pointerup", endStroke);
 canvasEl.addEventListener("pointercancel", endStroke);
-function syncStroke(final){
-  if (!drawing) return;
-  lastStrokeSync=Date.now();
-  var d=drawing;
+function syncStroke(d, final){
+  if (!d) return;
+  if (d.syncing){
+    /* 前の書き込みが終わるまでは列に積まず、最新の形だけを後で送る。
+       積み続けると送信待ちの列が伸びて、メッセージまで届かなくなる */
+    d.dirty=true;
+    if (final) d.finalWanted=true;
+    return;
+  }
+  d.syncing=true; d.dirty=false; d.lastSyncAt=Date.now();
+  var wantFinal=final||d.finalWanted;
+  d.finalWanted=false;
   d.ref.set({ authorId:d.authorId, color:d.color, size:d.size,
-              points:d.points, createdAt:d.createdAt })
-    .catch(function(e){ if (final) toast("線を共有できませんでした："+authErrorJa(e)); });
+              points:d.points.slice(), createdAt:d.createdAt })
+    .then(function(){
+      d.syncing=false;
+      if (d.dirty) syncStroke(d, d.finalWanted);
+    })
+    .catch(function(e){
+      d.syncing=false;
+      if (wantFinal) toast("線を共有できませんでした："+authErrorJa(e));
+      if (d.dirty && !wantFinal) syncStroke(d, d.finalWanted);
+      d.dirty=false;
+    });
 }
 $("undoBtn").addEventListener("click", function(){
   var mine=strokes.filter(function(s){ return s.authorId===me.uid; });
@@ -2288,24 +2791,34 @@ $("undoBtn").addEventListener("click", function(){
 });
 $("sendBoardBtn").addEventListener("click", function(){
   drawBoard();
-  var data=$("boardCanvas").toDataURL("image/jpeg",0.82);
-  if (data.length>900000) data=$("boardCanvas").toDataURL("image/jpeg",0.55);
+  var data=$("boardCanvas").toDataURL("image/jpeg",0.75);
+  if (data.length>500000) data=$("boardCanvas").toDataURL("image/jpeg",0.5);
   sendMessage({type:"image",imageData:data}, "ホワイトボードの画像を送信しました")
     .then(function(ok){
       if (ok){
         toast("ボードを画像にしてトークに送りました");
         $("boardView").classList.remove("open");
         $("chatView").classList.remove("hidden");
-        if (unsubB) unsubB(); unsubB=null;
+        if (unsubB) unsubB(); unsubB=null; resetBoardState();
       }
     });
 });
 $("clearBoardBtn").addEventListener("click", function(){
   if (!strokes.length){ toast("ボードはもう真っ白です"); return; }
   askConfirm("全部消す","みんなで描いたボードを全部消します。戻せません。","全部消す",function(){
-    var batch=db.batch(), col=db.collection("conversations").doc(currentConvId).collection("strokes");
-    strokes.forEach(function(s){ batch.delete(col.doc(s.id)); });
-    batch.commit().then(function(){ toast("ボードを消しました"); })
+    var col=db.collection("conversations").doc(currentConvId).collection("strokes");
+    var ids=strokes.map(function(st){ return st.id; });
+    var chain=Promise.resolve();
+    for (var i=0;i<ids.length;i+=400){
+      (function(slice){
+        chain=chain.then(function(){
+          var batch=db.batch();
+          slice.forEach(function(id){ batch.delete(col.doc(id)); });
+          return batch.commit();
+        });
+      })(ids.slice(i,i+400));
+    }
+    chain.then(function(){ toast("ボードを消しました"); })
       .catch(function(e){ toast(authErrorJa(e)); });
   });
 });
