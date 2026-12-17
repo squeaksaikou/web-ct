@@ -446,27 +446,31 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
       <button id="tabLogin" class="on" role="tab">ログイン</button>
       <button id="tabSignup" role="tab">新規登録</button>
     </div>
-    <form id="authForm">
+    <!-- novalidate: ブラウザ標準の吹き出しはアプリ内ブラウザ等で見えないことがあり
+         「押しても何も起きない」になるため、入力チェックは全部JS側で
+         画面内のエラー表示（authErr）に出す -->
+    <form id="authForm" novalidate>
       <div class="field hidden" id="nameField">
         <label for="authName">表示名（フレンド検索で出てくる名前）</label>
         <input id="authName" maxlength="20" autocomplete="nickname" placeholder="表示される名前">
       </div>
       <div class="field">
         <label for="authId" id="authIdLabel">ID</label>
-        <input id="authId" required autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="IDを入れてね">
+        <input id="authId" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="IDを入れてね">
         <div class="field-hint" id="authIdHint"></div>
       </div>
       <div class="field">
         <label for="authPass">パスワード</label>
-        <input id="authPass" type="password" required minlength="6" autocomplete="current-password" placeholder="6文字以上">
+        <input id="authPass" type="password" autocomplete="current-password" placeholder="6文字以上">
       </div>
       <div class="field hidden" id="pass2Field">
         <label for="authPass2">パスワード（確認）</label>
-        <input id="authPass2" type="password" minlength="6" autocomplete="new-password" placeholder="もう1回入れてね">
+        <input id="authPass2" type="password" autocomplete="new-password" placeholder="もう1回入れてね">
       </div>
       <div class="note hidden" id="authNote" style="margin-top:4px">メールアドレスは不要です。IDはログイン専用で、他のユーザーには表示されません。<strong>パスワードを忘れると再発行できない</strong>ので、忘れないようにメモしてね。前に登録したIDはもう1回登録できないので、その場合はログインしてね。</div>
-      <div id="authErr" class="err hidden"></div>
+      <div id="authErr" class="err hidden" role="alert"></div>
       <button type="button" id="goLoginBtn" class="btn ghost hidden" style="width:100%;margin-top:10px">ログイン画面へ切り替える</button>
+      <button type="button" id="authReloadBtn" class="btn ghost hidden" style="width:100%;margin-top:10px">再読み込みする</button>
       <button class="btn" id="authSubmit" type="submit" style="width:100%;margin-top:16px">ログイン</button>
     </form>
     <p class="lead" id="authFoot" style="font-size:.82rem;margin-top:16px"></p>
@@ -1356,7 +1360,10 @@ function relistenAll(){
   if (boardConvId && $("boardView").classList.contains("open")) listenBoard();
 }
 function forceReconnect(manual){
-  if (!db || conn.reconnecting) return;
+  /* ログイン前（認証画面）では通信を切らない。裏に回って戻ったタイミングで
+     disableNetwork が走ると、その後のログイン時のプロフィール読み込みまで
+     止まって「ログインできない」になるため */
+  if (!db || !me || conn.reconnecting) return;
   var now=Date.now();
   if (!manual && now-conn.lastReconnectAt<20000) return;
   conn.reconnecting=true; conn.lastReconnectAt=now; updateConnUI();
@@ -1372,7 +1379,14 @@ function forceReconnect(manual){
      reconnecting が立ちっぱなしになり、再接続ボタンが二度と効かなくなる。
      一定時間で見切りをつけて旗を下ろし、次の一手を打てるようにする。
      元の処理が後から終われば enableNetwork まで進むので害はない。 */
-  var timer=setTimeout(function(){ done(false); }, 6000);
+  var timer=setTimeout(function(){
+    /* disableNetwork が返ってこないまま見切ると、通信が切れた状態で
+       放置され、ログインや送信が全部止まる。必ず enableNetwork を
+       試して、切れたままにしない（元の処理が後から終わっても
+       チェーン側の enableNetwork がもう1回走るだけで害はない） */
+    try{ db.enableNetwork().catch(function(){}); }catch(e){}
+    done(false);
+  }, 6000);
   db.disableNetwork()
     .then(function(){ return db.enableNetwork(); })
     .then(function(){ clearTimeout(timer); done(true); })
@@ -1407,13 +1421,17 @@ function parseConfig(text){
 }
 var firebaseStarted=false;
 function startFirebase(cfg){
-  if (typeof firebase==="undefined") throw new Error("通信ライブラリを読み込めませんでした。電波のいい所で再読み込みしてね。");
+  if (typeof firebase==="undefined" || !firebase.auth || !firebase.firestore)
+    throw new Error("通信ライブラリを読み込めませんでした。電波のいい所で再読み込みしてね。");
   if (!cfg || !cfg.apiKey || !cfg.projectId || !cfg.appId)
     throw new Error("設定コードが読み取れませんでした。firebaseConfig の部分をまるごと貼り付けてね。");
-  if (firebaseStarted){ show("authScreen"); return; }
-  firebaseStarted=true;
+  if (firebaseStarted && auth && db){ show("authScreen"); return; }
   if (!firebase.apps.length) firebase.initializeApp(cfg);
   auth=firebase.auth(); db=firebase.firestore();
+  /* 初期化が途中で失敗したら firebaseStarted を立てない。
+     立てたままだと、再試行しても auth が無いまま認証画面だけ出て
+     「準備中です」で永久に止まる */
+  firebaseStarted=true;
   /* 通常のストリーミング接続（WebChannel）は、スマホ回線やアプリ内ブラウザで
      半分死んだままになり、書き込みが「送信中」のまま返ってこないことがある。
      自動判定は最初の接続時しか効かず、途中で詰まると直らない。
@@ -1429,7 +1447,7 @@ function startFirebase(cfg){
   var ready;
   try{ ready=db.enablePersistence().catch(function(){}); }
   catch(e){ ready=Promise.resolve(); }
-  var timeout=new Promise(function(res){ setTimeout(res, 3000); });
+  var timeout=new Promise(function(res){ setTimeout(res, 2000); });
   Promise.race([ready, timeout]).then(function(){
     auth.onAuthStateChanged(onAuthChanged);
   });
@@ -1494,9 +1512,15 @@ function setAuthMode(mode){
   $("authFoot").textContent = signup
     ? "他のユーザーに見えるのは表示名だけです。IDは見えません。"
     : "IDとパスワードで、別の端末からでも同じアカウントに入れます。";
-  $("authErr").classList.add("hidden");
+  /* 通信ライブラリが読めていない等の起動時エラーは、タブを切り替えても
+     消さない（消えると理由が分からないまま押せなくなる） */
+  if (auth){
+    $("authErr").classList.add("hidden");
+    $("authReloadBtn").classList.add("hidden");
+  }
   $("goLoginBtn").classList.add("hidden");
 }
+$("authReloadBtn").addEventListener("click", function(){ location.reload(); });
 $("goLoginBtn").addEventListener("click", function(){
   if (!authBusy) setAuthMode("login");
 });
@@ -1505,105 +1529,164 @@ $("tabSignup").addEventListener("click", function(){ if (!authBusy) setAuthMode(
 setAuthMode("login");
 function authErrorJa(e){
   var c=(e&&e.code)||"";
+  var msg=null;
   if (c.indexOf("email-already-in-use")>=0)
-    return authMode==="signup"
+    msg=authMode==="signup"
       ? "このIDはすでに使われています。別のIDにしてね。"
       : "このIDはすでに使われています。";
-  if (c.indexOf("invalid-email")>=0) return "IDの形が正しくありません。半角の英字・数字・_ で3〜20文字、最初は英字にしてね。";
-  if (c.indexOf("weak-password")>=0) return "パスワードは6文字以上にしてね。";
-  if (c.indexOf("user-not-found")>=0||c.indexOf("wrong-password")>=0||
+  else if (c.indexOf("invalid-email")>=0) msg="IDの形が正しくありません。半角の英字・数字・_ で3〜20文字、最初は英字にしてね。";
+  else if (c.indexOf("weak-password")>=0) msg="パスワードは6文字以上にしてね。";
+  else if (c.indexOf("user-not-found")>=0||c.indexOf("wrong-password")>=0||
       c.indexOf("invalid-credential")>=0||c.indexOf("invalid-login-credentials")>=0)
-    return "ID（またはメールアドレス）かパスワードが違います。";
-  if (c.indexOf("user-disabled")>=0) return "このアカウントは使えなくなっています。";
-  if (c.indexOf("too-many-requests")>=0) return "何回も失敗したので、少し待ってからもう1回試してね。";
-  if (c.indexOf("operation-not-allowed")>=0) return "ログインの仕組みがまだ有効になっていません。設定の手順2を確認してね。";
-  if (c.indexOf("network")>=0||c.indexOf("unavailable")>=0) return "通信できませんでした。電波を確認してね。";
-  if (c.indexOf("internal-error")>=0) return "サーバー側でうまくいきませんでした。少し待ってからもう1回試してね。";
-  if (c.indexOf("permission")>=0) return "データベースのルールで止められました。設定の手順4のルール貼り替えを確認してね。";
-  return "うまくいきませんでした（"+(c||e.message||"不明なエラー")+"）";
+    msg="ID（またはメールアドレス）かパスワードが違います。";
+  else if (c.indexOf("user-disabled")>=0) msg="このアカウントは使えなくなっています。";
+  else if (c.indexOf("too-many-requests")>=0) msg="何回も失敗したので、少し待ってからもう1回試してね。";
+  else if (c.indexOf("operation-not-allowed")>=0) msg="ログインの仕組みがまだ有効になっていません。設定の手順2を確認してね。";
+  else if (c.indexOf("unauthorized-domain")>=0||c.indexOf("app-not-authorized")>=0)
+    msg="このページのアドレスではログインが許可されていません。公開ページのアドレスから開いてね。";
+  else if (c.indexOf("invalid-api-key")>=0||c.indexOf("api-key-not-valid")>=0)
+    msg="接続設定が正しくありません。設定コードを確認してね。";
+  else if (c==="timeout"||c.indexOf("deadline-exceeded")>=0)
+    msg="時間がかかっています。電波を確認して、もう1回試してね。";
+  else if (c.indexOf("network")>=0||c.indexOf("unavailable")>=0) msg="通信できませんでした。電波を確認してね。";
+  else if (c.indexOf("internal-error")>=0) msg="サーバー側でうまくいきませんでした。少し待ってからもう1回試してね。";
+  else if (c.indexOf("permission")>=0) msg="データベースのルールで止められました。設定の手順4のルール貼り替えを確認してね。";
+  else if (c.indexOf("quota")>=0||c.indexOf("resource-exhausted")>=0)
+    msg="無料枠の上限に達しているみたいです。少し待ってからもう1回試してね。";
+  if (!msg) return "うまくいきませんでした（"+(c||(e&&e.message)||"不明なエラー")+"）";
+  /* 理由が画面で分かるよう、エラーコードも添える */
+  return c && c!=="timeout" ? msg+"（"+c+"）" : msg;
 }
+var authAttemptSeq=0;
 $("authForm").addEventListener("submit", function(ev){
   ev.preventDefault();
   if (authBusy) return; /* 連打・Enter連打での二重送信を止める */
   var rawId=$("authId").value.trim(), pass=$("authPass").value;
   var err=$("authErr"); err.classList.add("hidden");
   $("goLoginBtn").classList.add("hidden");
-  function fail(msg){ err.textContent=msg; err.classList.remove("hidden"); }
-  if (!auth){ fail("まだ準備中です。少し待ってからもう1回押してね。"); return; }
+  $("authReloadBtn").classList.add("hidden");
+  function fail(msg, focusId){
+    err.textContent=msg; err.classList.remove("hidden");
+    if (focusId && $(focusId)) $(focusId).focus();
+  }
+  if (!auth){
+    fail("通信ライブラリを読み込めていません。電波を確認して、再読み込みしてね。");
+    $("authReloadBtn").classList.remove("hidden");
+    return;
+  }
   var btn=$("authSubmit");
   var mode=authMode;
   var internalEmail=null, loginEmail=null;
+  if (!rawId){
+    fail(mode==="signup" ? "IDを入れてね。" : "IDを入れてね。前にメールアドレスで登録した人は、メールアドレスを入れてね。", "authId");
+    return;
+  }
+  if (!pass){ fail("パスワードを入れてね。", "authPass"); return; }
   if (mode==="signup"){
     var name=$("authName").value.trim();
-    if (!name){ fail("表示名を入れてね。フレンド検索で出てくる名前です。"); return; }
+    if (!name){ fail("表示名を入れてね。フレンド検索で出てくる名前です。", "authName"); return; }
     var id=normalizeIdInput(rawId);
     if (!ID_PATTERN.test(id)){
-      fail("IDは半角の英字・数字・_（アンダーバー）で3〜20文字、最初は英字にしてね。");
+      fail("IDは半角の英字・数字・_（アンダーバー）で3〜20文字、最初は英字にしてね。", "authId");
       return;
     }
-    if (pass.length<6){ fail("パスワードは6文字以上にしてね。"); return; }
-    if (pass!==$("authPass2").value){ fail("パスワードと確認用が違います。同じものを入れてね。"); return; }
+    if (pass.length<6){ fail("パスワードは6文字以上にしてね。", "authPass"); return; }
+    if (pass!==$("authPass2").value){ fail("パスワードと確認用が違います。同じものを入れてね。", "authPass2"); return; }
     pendingSignupName=name;
     internalEmail=idToInternalEmail(id);
   } else {
-    var emailLike=rawId.replace(/＠/g,"@");
+    /* 全角英数・全角＠・大文字・混じった空白を吸収する */
+    var emailLike=normalizeIdInput(rawId).replace(/＠/g,"@").replace(/\s+/g,"");
     if (emailLike.indexOf("@")>=0){
       /* 互換：前にメールアドレスで登録した人はそのまま入れる */
-      loginEmail=emailLike.toLowerCase();
+      loginEmail=emailLike;
     } else {
       var loginId=normalizeIdInput(rawId);
       if (!ID_PATTERN.test(loginId)){
-        fail("IDは半角の英字・数字・_（アンダーバー）で3〜20文字、最初は英字です。前にメールアドレスで登録した人は、メールアドレスを入れてね。");
+        fail("IDは半角の英字・数字・_（アンダーバー）で3〜20文字、最初は英字です。前にメールアドレスで登録した人は、メールアドレスを入れてね。", "authId");
         return;
       }
       loginEmail=idToInternalEmail(loginId);
     }
   }
+  var attemptId=++authAttemptSeq;
+  var settled=false;
   authBusy=true;
   btn.disabled=true;
   var btnText=btn.textContent;
   btn.textContent = mode==="signup" ? "登録中…" : "ログイン中…";
-  function done(){
+  function isCurrent(){ return attemptId===authAttemptSeq; }
+  function restoreBtn(){
+    if (!isCurrent()) return;
     authBusy=false;
     btn.disabled=false;
-    btn.textContent=btnText;
+    if (authMode===mode) btn.textContent=btnText;
+  }
+  /* 通信が半分死んで応答が返ってこないと、ボタンが「ログイン中…」のまま
+     固まって二度と押せなくなる。一定時間で見切って押し直せるようにし、
+     理由を画面に出す。遅れて成功した場合はそのまま入れる。 */
+  var timer=setTimeout(function(){
+    if (settled) return;
+    restoreBtn();
+    if (isCurrent() && !$("authScreen").classList.contains("hidden")){
+      fail("時間がかかっています。電波を確認して、もう1回押してね。そのまま待つと入れることもあります。");
+      $("authReloadBtn").classList.remove("hidden");
+    }
+  }, 25000);
+  function done(){
+    if (settled) return;
+    settled=true;
+    clearTimeout(timer);
+    restoreBtn();
   }
   function succeed(cred){
     done();
+    err.classList.add("hidden");
+    $("authReloadBtn").classList.add("hidden");
+    /* 前のセッションの再接続で通信が切れたままになっていたら戻す。
+       切れたままだと、認証は通ってもプロフィールが読めず入れない */
+    if (db && !conn.reconnecting){
+      try{ db.enableNetwork().catch(function(){}); }catch(e){}
+    }
     /* onAuthStateChanged が来ない場合（同じアカウントで入り直した等）でも
        プロフィール読み込みへ進めるよう、ここからも直接呼ぶ */
     if (cred && cred.user) enterApp(cred.user);
   }
   function failWith(e){
-    pendingSignupName=""; recoveredSignup=false;
+    if (isCurrent()){ pendingSignupName=""; recoveredSignup=false; }
     done();
-    fail(authErrorJa(e));
+    /* 古い試行の失敗で、新しい試行や入室後の画面を上書きしない */
+    if (isCurrent() && !$("authScreen").classList.contains("hidden"))
+      fail(authErrorJa(e));
   }
-  if (mode==="signup"){
-    auth.createUserWithEmailAndPassword(internalEmail,pass).then(succeed, function(e){
-      var c=(e&&e.code)||"";
-      if (c.indexOf("email-already-in-use")<0){ failWith(e); return; }
-      /* このIDのアカウントがすでにある。1回目の登録でアカウントだけ作られて
-         プロフィール保存や画面遷移で止まっていた場合、自分自身と衝突する。
-         同じID・パスワードでログインできれば自分のアカウントなので、
-         プロフィールがなければ表示名で作って登録を完了する（enterApp側）。 */
-      recoveredSignup=true;
-      auth.signInWithEmailAndPassword(internalEmail,pass).then(succeed, function(e2){
-        var c2=(e2&&e2.code)||"";
-        pendingSignupName=""; recoveredSignup=false;
-        done();
-        if (c2.indexOf("wrong-password")>=0||c2.indexOf("invalid-credential")>=0||
-            c2.indexOf("invalid-login-credentials")>=0||c2.indexOf("user-not-found")>=0){
-          fail("このIDはすでに登録されています。自分のIDなら、パスワードが登録したときのものと違います。パスワードを確認して、ログイン画面から入ってね。別の人のIDなら、違うIDにしてね。");
-          $("goLoginBtn").classList.remove("hidden");
-        } else {
-          fail(authErrorJa(e2));
-        }
+  try{
+    if (mode==="signup"){
+      auth.createUserWithEmailAndPassword(internalEmail,pass).then(succeed, function(e){
+        var c=(e&&e.code)||"";
+        if (c.indexOf("email-already-in-use")<0){ failWith(e); return; }
+        /* このIDのアカウントがすでにある。1回目の登録でアカウントだけ作られて
+           プロフィール保存や画面遷移で止まっていた場合、自分自身と衝突する。
+           同じID・パスワードでログインできれば自分のアカウントなので、
+           プロフィールがなければ表示名で作って登録を完了する（enterApp側）。 */
+        recoveredSignup=true;
+        auth.signInWithEmailAndPassword(internalEmail,pass).then(succeed, function(e2){
+          var c2=(e2&&e2.code)||"";
+          if (isCurrent()){ pendingSignupName=""; recoveredSignup=false; }
+          done();
+          if (!isCurrent() || $("authScreen").classList.contains("hidden")) return;
+          if (c2.indexOf("wrong-password")>=0||c2.indexOf("invalid-credential")>=0||
+              c2.indexOf("invalid-login-credentials")>=0||c2.indexOf("user-not-found")>=0){
+            fail("このIDはすでに登録されています。自分のIDなら、パスワードが登録したときのものと違います。パスワードを確認して、ログイン画面から入ってね。別の人のIDなら、違うIDにしてね。");
+            $("goLoginBtn").classList.remove("hidden");
+          } else {
+            fail(authErrorJa(e2));
+          }
+        });
       });
-    });
-  } else {
-    auth.signInWithEmailAndPassword(loginEmail,pass).then(succeed, failWith);
-  }
+    } else {
+      auth.signInWithEmailAndPassword(loginEmail,pass).then(succeed, failWith);
+    }
+  }catch(e){ failWith(e); }
 });
 function onAuthChanged(user){
   if (!user){
@@ -1626,6 +1709,14 @@ function onAuthChanged(user){
     clearMsgDOM(); resetBoardState();
     applyTheme("auto");
     document.body.classList.remove("chat-open");
+    /* 再接続の途中でログアウトしても、通信が切れたまま次のログインを
+       塞がないよう戻しておく。認証ボタンも押せる状態に戻す */
+    conn.reconnecting=false;
+    if (db){ try{ db.enableNetwork().catch(function(){}); }catch(e){} }
+    if (!authBusy){
+      var sb=$("authSubmit");
+      if (sb){ sb.disabled=false; sb.textContent = authMode==="signup" ? "登録してはじめる" : "ログイン"; }
+    }
     updateConnUI();
     show("authScreen");
     return;
@@ -1646,10 +1737,21 @@ function enterApp(user){
   var attempt=0;
   (function tryProfile(){
     attempt++;
-    ensureProfile().then(function(){
+    /* プロフィールの読み込み・保存が返ってこない回線状態がある。
+       そのままだと profileLoadingUid が立ちっぱなしになり、
+       ボタンを押し直しても enterApp が素通りして二度と入れなくなる。
+       一定時間で見切ってリトライ／エラー表示に進める */
+    var timedOut=new Promise(function(_, reject){
+      setTimeout(function(){
+        var e=new Error("timeout"); e.code="timeout"; reject(e);
+      }, 15000);
+    });
+    Promise.race([ensureProfile(), timedOut]).then(function(){
       if (!me || me.uid!==user.uid) return;
       profileLoadingUid=null;
       authReadyUid=user.uid;
+      $("authErr").classList.add("hidden");
+      $("authReloadBtn").classList.add("hidden");
       conn.startedAt=Date.now(); conn.lastServerAt=0;
       initNotifyPrefs(); resetNotifyState();
       show("appScreen");
@@ -1673,9 +1775,15 @@ function enterApp(user){
       if (attempt<3){ setTimeout(tryProfile, 1500*attempt); return; }
       profileLoadingUid=null;
       recoveredSignup=false;
+      /* 認証自体は通っている。通信が切れたままなら戻してから知らせる。
+         ボタンをもう1回押せば、ログインし直してここから再試行できる */
+      if (db && !conn.reconnecting){
+        try{ db.enableNetwork().catch(function(){}); }catch(e2){}
+      }
       var err=$("authErr");
-      err.textContent="プロフィールを読み込めませんでした："+authErrorJa(e)+" 電波を確認して、もう1回ボタンを押すか再読み込みしてね。";
+      err.textContent="ログインはできましたが、プロフィールを読み込めませんでした："+authErrorJa(e)+" 電波を確認して、もう1回ボタンを押すか再読み込みしてね。";
       err.classList.remove("hidden");
+      $("authReloadBtn").classList.remove("hidden");
       show("authScreen");
     });
   })();
@@ -3560,27 +3668,64 @@ $("clearBoardBtn").addEventListener("click", function(){
 });
 
 /* ---------- boot ---------- */
-$("settingsBtn").innerHTML=ICONS.gear;
-$("backBtn").innerHTML=ICONS.back;
-$("boardBtn").innerHTML=ICONS.board;
-$("infoBtn").innerHTML=ICONS.info;
-$("msgSearchBtn").innerHTML=ICONS.search;
-$("replyCancel").innerHTML=ICONS.x;
-$("fileBtn").innerHTML=ICONS.clip;
-$("imgBtn").innerHTML=ICONS.image;
-$("stampBtn").innerHTML=ICONS.smile;
-$("sendBtn").innerHTML=ICONS.send;
-$("boardBackBtn").innerHTML=ICONS.back;
-$("eraserBtn").innerHTML=ICONS.eraser;
-$("undoBtn").innerHTML=ICONS.undo;
-syncComposer(); syncBoardTools();
-renderSearchResults([]);
+/* アイコン描画等で万一失敗しても、ログイン画面の表示まで止めない */
+try{
+  $("settingsBtn").innerHTML=ICONS.gear;
+  $("backBtn").innerHTML=ICONS.back;
+  $("boardBtn").innerHTML=ICONS.board;
+  $("infoBtn").innerHTML=ICONS.info;
+  $("msgSearchBtn").innerHTML=ICONS.search;
+  $("replyCancel").innerHTML=ICONS.x;
+  $("fileBtn").innerHTML=ICONS.clip;
+  $("imgBtn").innerHTML=ICONS.image;
+  $("stampBtn").innerHTML=ICONS.smile;
+  $("sendBtn").innerHTML=ICONS.send;
+  $("boardBackBtn").innerHTML=ICONS.back;
+  $("eraserBtn").innerHTML=ICONS.eraser;
+  $("undoBtn").innerHTML=ICONS.undo;
+  syncComposer(); syncBoardTools();
+  renderSearchResults([]);
+}catch(e){}
 if (EMBEDDED_CONFIG){
   try{ startFirebase(EMBEDDED_CONFIG); }
-  catch(e){ show("setupScreen"); $("setupErr").textContent=e.message; $("setupErr").classList.remove("hidden"); }
+  catch(e){
+    /* 設定は組み込み済みなので、利用者に設定手順画面を見せない。
+       ログイン画面のまま理由と再読み込みボタンを出す */
+    show("authScreen");
+    var bootErr=$("authErr");
+    bootErr.textContent=e.message;
+    bootErr.classList.remove("hidden");
+    $("authReloadBtn").classList.remove("hidden");
+  }
 } else {
   show("setupScreen");
 }
+</script>
+<script>
+/* 安全網: 本体のスクリプトが途中で止まって全画面が隠れたままになったら、
+   ログイン画面と理由・再読み込みボタンを出す（真っ白で詰まらせない） */
+window.addEventListener("load", function(){
+  setTimeout(function(){
+    var ids=["setupScreen","authScreen","appScreen"], any=false;
+    ids.forEach(function(id){
+      var el=document.getElementById(id);
+      if (el && !el.classList.contains("hidden")) any=true;
+    });
+    if (any) return;
+    var a=document.getElementById("authScreen");
+    if (a) a.classList.remove("hidden");
+    var err=document.getElementById("authErr");
+    if (err){
+      err.textContent="読み込みで問題が起きました。電波を確認して再読み込みしてね。";
+      err.classList.remove("hidden");
+    }
+    var r=document.getElementById("authReloadBtn");
+    if (r){
+      r.classList.remove("hidden");
+      r.addEventListener("click", function(){ location.reload(); });
+    }
+  }, 600);
+});
 </script>
 </body>
 </html>
