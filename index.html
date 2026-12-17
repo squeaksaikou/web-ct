@@ -90,6 +90,12 @@ svg.ic{width:22px;height:22px;flex:none}
 .seg{display:flex;background:var(--panel2);border-radius:999px;padding:4px;gap:2px}
 .seg button{flex:1;border-radius:999px;padding:8px 4px;font-weight:800;color:var(--sub);min-height:38px;font-size:.88rem}
 .seg button.on{background:var(--panel);color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.1)}
+.notify-status{color:var(--sub);font-size:.88rem;line-height:1.65;margin:0 0 10px}
+#notifyEnableBtn{width:100%}
+#notifyEnableBtn:disabled{background:var(--green-soft);color:var(--green-d);opacity:1}
+.notify-row{display:flex;align-items:center;gap:12px;margin:11px 0}
+.notify-row .grow{flex:1;font-weight:700;min-width:0}
+.notify-row .seg{width:150px;flex:none}
 
 /* ---------- setup / auth ---------- */
 .center-wrap{min-height:100dvh;display:flex;align-items:flex-start;justify-content:center;padding:28px 16px 48px}
@@ -120,6 +126,7 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
 .err{background:var(--err-bg);color:var(--err-ink);border-radius:12px;padding:11px 14px;font-size:.9rem;margin-top:14px;line-height:1.6}
 .field{margin:14px 0}
 .field label{display:block;font-weight:700;font-size:.88rem;margin-bottom:6px}
+.field-hint{color:var(--sub);font-size:.8rem;line-height:1.6;margin-top:6px}
 .tabs{display:flex;background:var(--panel2);border-radius:999px;padding:4px;margin:18px 0 6px}
 .tabs button{flex:1;border-radius:999px;padding:9px;font-weight:800;color:var(--sub);min-height:40px}
 .tabs button.on{background:var(--panel);color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.08)}
@@ -393,7 +400,7 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
 
     <div class="step"><div class="num">2</div><div>
       <h3>ログイン機能をオンにする</h3>
-      <p>左メニューの「Authentication」→「始める」→「Sign-in method」タブで <strong>メール / パスワード</strong> を有効にして保存します。</p>
+      <p>左メニューの「Authentication」→「始める」→「Sign-in method」タブで <strong>メール / パスワード</strong> を有効にして保存します。利用者はメールアドレス不要で、IDとパスワードで登録・ログインします（この設定はIDログインの内部で使います）。</p>
     </div></div>
 
     <div class="step"><div class="num">3</div><div>
@@ -436,21 +443,27 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
     </div>
     <form id="authForm">
       <div class="field hidden" id="nameField">
-        <label for="authName">名前（フレンド検索で出てくる名前）</label>
+        <label for="authName">表示名（フレンド検索で出てくる名前）</label>
         <input id="authName" maxlength="20" autocomplete="nickname" placeholder="表示される名前">
       </div>
       <div class="field">
-        <label for="authEmail">メールアドレス</label>
-        <input id="authEmail" type="email" required autocomplete="email" placeholder="you@example.com">
+        <label for="authId" id="authIdLabel">ID</label>
+        <input id="authId" required autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="IDを入れてね">
+        <div class="field-hint" id="authIdHint"></div>
       </div>
       <div class="field">
         <label for="authPass">パスワード</label>
         <input id="authPass" type="password" required minlength="6" autocomplete="current-password" placeholder="6文字以上">
       </div>
+      <div class="field hidden" id="pass2Field">
+        <label for="authPass2">パスワード（確認）</label>
+        <input id="authPass2" type="password" minlength="6" autocomplete="new-password" placeholder="もう1回入れてね">
+      </div>
+      <div class="note hidden" id="authNote" style="margin-top:4px">メールアドレスは不要です。IDはログイン専用で、他のユーザーには表示されません。<strong>パスワードを忘れると再発行できない</strong>ので、忘れないようにメモしてね。</div>
       <div id="authErr" class="err hidden"></div>
       <button class="btn" id="authSubmit" type="submit" style="width:100%;margin-top:16px">ログイン</button>
     </form>
-    <p class="lead" style="font-size:.82rem;margin-top:16px">メールアドレスは他のユーザーには表示されません。見えるのは名前だけです。</p>
+    <p class="lead" id="authFoot" style="font-size:.82rem;margin-top:16px"></p>
   </div>
 </div>
 
@@ -579,6 +592,7 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
   <div class="sheet" role="dialog" aria-label="設定">
     <h2>設定</h2>
     <p class="sub">名前やアイコンを変えると、フレンド検索でも新しい表示になります。</p>
+    <p class="sub" id="setLoginId"></p>
     <div class="sec-title" style="margin-left:0">プロフィールアイコン</div>
     <div class="icon-picker">
       <div id="setAvatarPreview"></div>
@@ -599,6 +613,23 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
       <button data-theme-val="auto">自動</button>
       <button data-theme-val="light">ライト</button>
       <button data-theme-val="dark">ダーク</button>
+    </div>
+    <div class="sec-title" style="margin-left:0">通知</div>
+    <p class="notify-status" id="notifyStatus"></p>
+    <button class="btn" id="notifyEnableBtn" type="button">通知をオンにする</button>
+    <div class="notify-row">
+      <span class="grow">新着通知</span>
+      <div class="seg" id="notifySeg">
+        <button type="button" data-notify-val="on">オン</button>
+        <button type="button" data-notify-val="off">オフ</button>
+      </div>
+    </div>
+    <div class="notify-row">
+      <span class="grow">通知音</span>
+      <div class="seg" id="notifySoundSeg">
+        <button type="button" data-notify-sound-val="on">オン</button>
+        <button type="button" data-notify-sound-val="off">オフ</button>
+      </div>
     </div>
     <div class="actions">
       <button class="btn ghost" data-close>閉じる</button>
@@ -953,6 +984,295 @@ function show(id){
   });
 }
 
+/* ---------- notifications ----------
+   送信サーバーがない構成なので、通知できるのはページを開いている間
+   （裏のタブでも可）だけ。タブを完全に閉じた状態では通知できない。
+   ブラウザ通知の許可は、設定画面のボタンを押したときだけ求める。
+   オン／オフと通知音の設定は自分のプロフィールに保存する
+   （既存のFirestoreルールで自分のドキュメントは更新できる）。 */
+var notifyPrefs={enabled:false, sound:true};
+var notifyState=null;
+var notifyPopupFailed=false;
+var notifyAudioCtx=null;
+function resetNotifyState(){
+  notifyState={msgReady:false, friendReady:false, seededAt:0,
+               convPrev:{}, friendPrev:{}, seen:{}};
+  updateTitleBadge();
+}
+resetNotifyState();
+function initNotifyPrefs(){
+  notifyPrefs={
+    enabled:!!(myProfile && myProfile.notifyEnabled),
+    sound:!(myProfile && myProfile.notifySound===false)
+  };
+}
+function notificationSupported(){ return typeof Notification!=="undefined"; }
+function notificationPermission(){
+  return notificationSupported()? Notification.permission : "unsupported";
+}
+function updateTitleBadge(){
+  var total=0;
+  if (me){
+    conversations.forEach(function(c){
+      if (c.id===currentConvId && document.visibilityState==="visible") return;
+      total+=unreadCountOf(c);
+    });
+  }
+  document.title=total? "("+(total>99?"99+":total)+") web CT" : "web CT";
+}
+function renderNotifySettings(){
+  var status=$("notifyStatus"), btn=$("notifyEnableBtn");
+  if (!status || !btn) return;
+  var perm=notificationPermission();
+  var scope="ページを開いている間（裏のタブでもOK）に、新着メッセージとフレンド申請をお知らせします。タブを閉じている間は通知できません。";
+  if (perm==="unsupported")
+    status.textContent="このブラウザではブラウザ通知に対応していません。オンにすると、ページを開いている間だけ音・振動・画面内のお知らせで知らせます。タブを閉じている間は通知できません。";
+  else if (perm==="denied")
+    status.textContent="ブラウザで通知がブロックされています。ブラウザのサイト設定でこのページの通知を許可してね。許可するまでは、ページを開いている間の音・振動・画面内のお知らせだけになります。";
+  else if (perm==="granted" && notifyPrefs.enabled && notifyPopupFailed)
+    status.textContent="このブラウザでは通知ポップアップを出せないため、ページを開いている間は音・振動・画面内のお知らせで知らせます。タブを閉じている間は通知できません。";
+  else if (perm==="granted" && notifyPrefs.enabled)
+    status.textContent="通知はオンです。"+scope;
+  else if (perm==="granted")
+    status.textContent="ブラウザの許可は済んでいます。「通知をオンにする」を押すとお知らせが始まります。"+scope;
+  else
+    status.textContent="まだ通知が許可されていません。「通知をオンにする」を押すと、ブラウザが許可を求めます。"+scope;
+  btn.disabled=notifyPrefs.enabled && perm!=="denied";
+  btn.textContent=notifyPrefs.enabled
+    ? (perm==="denied"? "ブラウザ設定で許可してね" : "通知はオンです")
+    : "通知をオンにする";
+  $("notifySeg").querySelectorAll("[data-notify-val]").forEach(function(b){
+    b.classList.toggle("on", (b.dataset.notifyVal==="on")===notifyPrefs.enabled);
+  });
+  $("notifySoundSeg").querySelectorAll("[data-notify-sound-val]").forEach(function(b){
+    b.classList.toggle("on", (b.dataset.notifySoundVal==="on")===notifyPrefs.sound);
+  });
+}
+function persistNotifyPrefs(){
+  if (!me || !myProfile) return;
+  saveProfile(myProfile.name, myProfile.color||"", {
+    notifyEnabled:notifyPrefs.enabled,
+    notifySound:notifyPrefs.sound
+  }).catch(function(){
+    toast("通知の設定を保存できませんでした。今開いている間だけ効きます");
+  });
+}
+function unlockNotifyAudio(){
+  if (!notifyPrefs.sound) return;
+  try{
+    var AC=window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!notifyAudioCtx) notifyAudioCtx=new AC();
+    if (notifyAudioCtx.state==="suspended") notifyAudioCtx.resume();
+  }catch(e){}
+}
+document.addEventListener("pointerdown", function(){
+  if (notifyPrefs.enabled) unlockNotifyAudio();
+}, true);
+function playNotifyChime(){
+  if (!notifyPrefs.sound) return;
+  unlockNotifyAudio();
+  if (!notifyAudioCtx) return;
+  try{
+    var ctx=notifyAudioCtx, t=ctx.currentTime;
+    [[880,0],[1174.66,.14]].forEach(function(pair){
+      var osc=ctx.createOscillator(), gain=ctx.createGain();
+      osc.type="sine"; osc.frequency.value=pair[0];
+      gain.gain.setValueAtTime(0.0001, t+pair[1]);
+      gain.gain.exponentialRampToValueAtTime(0.16, t+pair[1]+0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t+pair[1]+0.32);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(t+pair[1]); osc.stop(t+pair[1]+0.36);
+    });
+  }catch(e){}
+}
+function showBrowserNotification(title, body, tag, onClick){
+  if (!notificationSupported() || Notification.permission!=="granted") return false;
+  var opts={body:body, tag:tag, renotify:true, silent:!notifyPrefs.sound, lang:"ja"};
+  try{
+    var n=new Notification(title, opts);
+    n.onclick=function(){ try{ n.close(); }catch(e){} if (onClick) onClick(); };
+    return true;
+  }catch(e){ notifyPopupFailed=true; }
+  /* 一部のAndroidブラウザではコンストラクタが使えない。
+     既存のService Worker登録がある場合だけそちらで出す */
+  try{
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistration){
+      navigator.serviceWorker.getRegistration().then(function(reg){
+        if (reg) reg.showNotification(title, opts).catch(function(){});
+      }).catch(function(){});
+    }
+  }catch(e){}
+  return false;
+}
+function alertNew(title, body, tag, onClick){
+  if (!notifyPrefs.enabled) return;
+  var shown=showBrowserNotification(title, body, tag, onClick);
+  if (!shown) playNotifyChime();
+  if (navigator.vibrate){ try{ navigator.vibrate(70); }catch(e){} }
+  if (!shown && document.visibilityState==="visible")
+    toast(title+"："+body);
+}
+function openNotifyTalk(cid){
+  try{ window.focus(); }catch(e){}
+  switchTab("talks");
+  var c=conversations.filter(function(x){ return x.id===cid; })[0];
+  if (c) openConversation(c);
+}
+function openNotifyFriends(){
+  try{ window.focus(); }catch(e){}
+  switchTab("friends");
+  if (window.matchMedia && window.matchMedia("(max-width:820px)").matches &&
+      document.body.classList.contains("chat-open")) closeChat();
+}
+function notifyPreview(lastMessage){
+  var s=String(lastMessage||"");
+  if (s==="画像を送信しました") s="画像";
+  else if (s==="ホワイトボードの画像を送信しました") s="ホワイトボードの画像";
+  else if (s.indexOf("ファイル：")===0) s="ファイル";
+  if (s.length>70) s=s.slice(0,70)+"…";
+  return s;
+}
+function notifyMessage(c){
+  var cid=c.id, senderId=c.lastSender;
+  var preview=notifyPreview(c.lastMessage);
+  var groupName=c.type==="group"? (c.name||"グループ") : null;
+  fetchUser(senderId).then(function(u){
+    if (!me) return;
+    if (cid===currentConvId && document.visibilityState==="visible") return;
+    var senderName=(u && u.name && u.name!=="…")? u.name : "フレンド";
+    var title=groupName || senderName;
+    var body=groupName? senderName+"："+preview : preview;
+    alertNew(title, body, "webct-"+cid, function(){ openNotifyTalk(cid); });
+  });
+}
+function pruneNotifySeen(){
+  if (Object.keys(notifyState.seen).length>500) notifyState.seen={};
+}
+/* ログイン直後の過去分は基準として覚えるだけにして通知しない。
+   最初のサーバー取得が済むまでは ready にしない（キャッシュ分との
+   差分で過去メッセージが新着扱いになるのを防ぐ） */
+function seedMsgNotify(snap){
+  if (!notifyState.msgReady && !(snap && snap.metadata && snap.metadata.fromCache)){
+    notifyState.msgReady=true; notifyState.seededAt=Date.now();
+  }
+}
+function checkConversationsNotify(snap){
+  if (!me) return;
+  var liveIds={};
+  conversations.forEach(function(c){
+    liveIds[c.id]=1;
+    var prev=notifyState.convPrev[c.id];
+    var isNewConv=!prev;
+    var increased=!!prev && (c.lastAt||0)>prev.lastAt;
+    notifyState.convPrev[c.id]={lastAt:c.lastAt||0, lastSender:c.lastSender||""};
+    if (!notifyState.msgReady) return;
+    if (!increased && !isNewConv) return;
+    /* 後から追加された既存グループの古い最終メッセージでは鳴らさない */
+    if (isNewConv && (c.lastAt||0)<notifyState.seededAt-5000) return;
+    if (!c.lastMessage || !c.lastSender || c.lastSender===me.uid) return;
+    var key="msg|"+c.id+"|"+c.lastAt+"|"+c.lastSender;
+    if (notifyState.seen[key]) return;
+    notifyState.seen[key]=1;
+    if (c.id===currentConvId && document.visibilityState==="visible") return;
+    notifyMessage(c);
+  });
+  Object.keys(notifyState.convPrev).forEach(function(id){
+    if (!liveIds[id]) delete notifyState.convPrev[id];
+  });
+  pruneNotifySeen();
+  seedMsgNotify(snap);
+}
+function seedFriendNotify(snap){
+  if (!notifyState.friendReady && !(snap && snap.metadata && snap.metadata.fromCache)){
+    notifyState.friendReady=true;
+  }
+}
+function checkFriendshipsNotify(snap){
+  if (!me) return;
+  var liveIds={};
+  friendships.filter(function(f){
+    return f.status==="pending" && f.requestedBy!==me.uid;
+  }).forEach(function(f){
+    liveIds[f.id]=1;
+    var key=f.id+"|"+(f.createdAt||"");
+    var isNew=notifyState.friendPrev[f.id]!==key;
+    notifyState.friendPrev[f.id]=key;
+    if (!notifyState.friendReady || !isNew) return;
+    if (notifyState.seen["friend|"+key]) return;
+    notifyState.seen["friend|"+key]=1;
+    fetchUser(otherOf(f.members)).then(function(u){
+      if (!me) return;
+      var name=(u && u.name && u.name!=="…")? u.name : "フレンド";
+      alertNew("フレンド申請", name+" さんからフレンド申請が届いています",
+               "webct-friend-"+f.id, openNotifyFriends);
+    });
+  });
+  Object.keys(notifyState.friendPrev).forEach(function(id){
+    if (!liveIds[id]) delete notifyState.friendPrev[id];
+  });
+  pruneNotifySeen();
+  seedFriendNotify(snap);
+}
+function finishEnableNotify(){
+  notifyPrefs.enabled=true;
+  persistNotifyPrefs(); renderNotifySettings();
+  unlockNotifyAudio();
+  var perm=notificationPermission();
+  var shown=showBrowserNotification("web CT",
+    "通知をオンにしました。ページを開いている間（裏のタブでもOK）にお知らせします。",
+    "webct-test", function(){ try{ window.focus(); }catch(e){} });
+  renderNotifySettings();
+  if (navigator.vibrate){ try{ navigator.vibrate(40); }catch(e){} }
+  if (shown) toast("通知をオンにしました");
+  else if (perm==="granted")
+    toast("通知をオンにしました。このブラウザでは音・振動・画面内のお知らせになります");
+  else if (perm==="unsupported")
+    toast("通知をオンにしました。このブラウザでは音・振動・画面内のお知らせだけになります");
+  else if (perm==="denied")
+    toast("ブラウザで通知がブロックされています。サイト設定で許可してね");
+  else toast("通知をオンにしました");
+}
+function setNotifyEnabled(on){
+  if (!on){
+    notifyPrefs.enabled=false;
+    persistNotifyPrefs(); renderNotifySettings();
+    toast("通知をオフにしました");
+    return;
+  }
+  unlockNotifyAudio();
+  if (notificationSupported() && Notification.permission==="default"){
+    var done=false;
+    var finish=function(){ if (!done){ done=true; finishEnableNotify(); } };
+    try{
+      var p=Notification.requestPermission(finish);
+      if (p && p.then) p.then(finish, finish);
+    }catch(e){ finish(); }
+    return;
+  }
+  finishEnableNotify();
+}
+$("notifyEnableBtn").addEventListener("click", function(){
+  if (notificationPermission()==="denied"){
+    toast("ブラウザのサイト設定で、このページの通知を許可してね");
+    renderNotifySettings();
+    return;
+  }
+  setNotifyEnabled(true);
+});
+$("notifySeg").querySelectorAll("[data-notify-val]").forEach(function(b){
+  b.addEventListener("click", function(){
+    setNotifyEnabled(b.dataset.notifyVal==="on");
+  });
+});
+$("notifySoundSeg").querySelectorAll("[data-notify-sound-val]").forEach(function(b){
+  b.addEventListener("click", function(){
+    notifyPrefs.sound=b.dataset.notifySoundVal==="on";
+    persistNotifyPrefs(); renderNotifySettings();
+    if (notifyPrefs.sound){ unlockNotifyAudio(); playNotifyChime(); }
+  });
+});
+
 /* ---------- connection status / reconnect ---------- */
 function noteSnapshot(snap, kind){
   if (!snap || !snap.metadata) return;
@@ -1034,6 +1354,7 @@ $("settingsReconnectBtn").addEventListener("click", function(){
 window.addEventListener("online", function(){ updateConnUI(); forceReconnect(false); });
 window.addEventListener("offline", updateConnUI);
 document.addEventListener("visibilitychange", function(){
+  updateTitleBadge();
   if (document.visibilityState==="hidden"){ conn.hiddenAt=Date.now(); return; }
   /* 裏に回っている間に通信が切れたままになることがあるので、戻ったら張り直す */
   if (conn.hiddenAt && Date.now()-conn.hiddenAt>20000) forceReconnect(false);
@@ -1090,45 +1411,108 @@ $("connectBtn").addEventListener("click", function(){
   catch(e){ err.textContent=e.message; err.classList.remove("hidden"); }
 });
 
-/* ---------- auth ---------- */
+/* ---------- auth (ID + パスワード) ----------
+   本物のメールアドレスは使わない。Firebase Authentication の仕組み上、
+   IDを内部だけの疑似アドレスに変換して渡す。疑似アドレスは画面・
+   プロフィール（usersドキュメント）・他ユーザー向け表示には出さない。
+   IDの重複は Authentication 側で弾かれる（email-already-in-use）。
+   すでにメールアドレスで登録した人は、ログイン欄にそのアドレスを
+   入れれば今まで通り入れる（互換）。 */
+var ID_EMAIL_DOMAIN="@id.web-ct.example.com";
+var ID_PATTERN=/^[a-z][a-z0-9_]{2,19}$/;
+function normalizeIdInput(s){
+  return String(s||"").trim()
+    .replace(/[Ａ-Ｚａ-ｚ０-９＿]/g, function(c){
+      return c==="＿" ? "_" : String.fromCharCode(c.charCodeAt(0)-0xFEE0);
+    })
+    .toLowerCase();
+}
+function idToInternalEmail(id){ return id+ID_EMAIL_DOMAIN; }
+function myLoginId(){
+  var em=(me&&me.email)||"";
+  if (em.slice(-ID_EMAIL_DOMAIN.length)===ID_EMAIL_DOMAIN)
+    return em.slice(0, em.length-ID_EMAIL_DOMAIN.length);
+  return "";
+}
 var authMode="login";
 function setAuthMode(mode){
   authMode=mode;
-  $("tabLogin").classList.toggle("on", mode==="login");
-  $("tabSignup").classList.toggle("on", mode==="signup");
-  $("nameField").classList.toggle("hidden", mode!=="signup");
-  $("authSubmit").textContent = mode==="signup" ? "登録してはじめる" : "ログイン";
-  $("authPass").autocomplete = mode==="signup" ? "new-password" : "current-password";
+  var signup=mode==="signup";
+  $("tabLogin").classList.toggle("on", !signup);
+  $("tabSignup").classList.toggle("on", signup);
+  $("nameField").classList.toggle("hidden", !signup);
+  $("pass2Field").classList.toggle("hidden", !signup);
+  $("authPass2").required=signup;
+  $("authNote").classList.toggle("hidden", !signup);
+  $("authSubmit").textContent = signup ? "登録してはじめる" : "ログイン";
+  $("authPass").autocomplete = signup ? "new-password" : "current-password";
+  $("authIdLabel").textContent = signup ? "ID（ログイン用・表示名とは別）" : "ID";
+  $("authId").placeholder = signup ? "例：soichi_01" : "IDを入れてね";
+  $("authIdHint").textContent = signup
+    ? "半角の英字・数字・_（アンダーバー）で3〜20文字。最初は英字にしてね。大文字は小文字になります。同じIDは他の人と重ねて使えません。"
+    : "前にメールアドレスで登録した人は、そのメールアドレスでもログインできます。";
+  $("authFoot").textContent = signup
+    ? "他のユーザーに見えるのは表示名だけです。IDは見えません。"
+    : "IDとパスワードで、別の端末からでも同じアカウントに入れます。";
+  $("authErr").classList.add("hidden");
 }
 $("tabLogin").addEventListener("click", function(){ setAuthMode("login"); });
 $("tabSignup").addEventListener("click", function(){ setAuthMode("signup"); });
+setAuthMode("login");
 function authErrorJa(e){
   var c=(e&&e.code)||"";
-  if (c.indexOf("email-already-in-use")>=0) return "このメールアドレスは登録済みです。ログインしてね。";
-  if (c.indexOf("invalid-email")>=0) return "メールアドレスの形が正しくありません。";
+  if (c.indexOf("email-already-in-use")>=0)
+    return authMode==="signup"
+      ? "このIDはすでに使われています。別のIDにしてね。"
+      : "このIDはすでに使われています。";
+  if (c.indexOf("invalid-email")>=0) return "IDの形が正しくありません。半角の英字・数字・_ で3〜20文字、最初は英字にしてね。";
   if (c.indexOf("weak-password")>=0) return "パスワードは6文字以上にしてね。";
   if (c.indexOf("user-not-found")>=0||c.indexOf("wrong-password")>=0||c.indexOf("invalid-credential")>=0)
-    return "メールアドレスかパスワードが違います。";
-  if (c.indexOf("operation-not-allowed")>=0) return "Firebase側で「メール/パスワード」ログインがまだ有効になっていません。設定の手順2を確認してね。";
+    return "ID（またはメールアドレス）かパスワードが違います。";
+  if (c.indexOf("too-many-requests")>=0) return "何回も失敗したので、少し待ってからもう1回試してね。";
+  if (c.indexOf("operation-not-allowed")>=0) return "ログインの仕組みがまだ有効になっていません。設定の手順2を確認してね。";
   if (c.indexOf("network")>=0) return "通信できませんでした。電波を確認してね。";
   if (c.indexOf("permission")>=0) return "データベースのルールで止められました。設定の手順4のルール貼り替えを確認してね。";
   return "うまくいきませんでした（"+(c||e.message||"不明なエラー")+"）";
 }
 $("authForm").addEventListener("submit", function(ev){
   ev.preventDefault();
-  var email=$("authEmail").value.trim(), pass=$("authPass").value;
+  var rawId=$("authId").value.trim(), pass=$("authPass").value;
   var err=$("authErr"); err.classList.add("hidden");
-  var btn=$("authSubmit"); btn.disabled=true;
+  function fail(msg){ err.textContent=msg; err.classList.remove("hidden"); }
+  if (!auth){ fail("まだ準備中です。少し待ってからもう1回押してね。"); return; }
+  var btn=$("authSubmit");
   var p;
   if (authMode==="signup"){
     var name=$("authName").value.trim();
-    if (!name){ err.textContent="名前を入れてね。フレンド検索で出てくる名前です。"; err.classList.remove("hidden"); btn.disabled=false; return; }
+    if (!name){ fail("表示名を入れてね。フレンド検索で出てくる名前です。"); return; }
+    var id=normalizeIdInput(rawId);
+    if (!ID_PATTERN.test(id)){
+      fail("IDは半角の英字・数字・_（アンダーバー）で3〜20文字、最初は英字にしてね。");
+      return;
+    }
+    if (pass.length<6){ fail("パスワードは6文字以上にしてね。"); return; }
+    if (pass!==$("authPass2").value){ fail("パスワードと確認用が違います。同じものを入れてね。"); return; }
     pendingSignupName=name;
-    p=auth.createUserWithEmailAndPassword(email,pass);
+    btn.disabled=true;
+    p=auth.createUserWithEmailAndPassword(idToInternalEmail(id),pass);
+  } else if (rawId.indexOf("@")>=0){
+    /* 互換：前にメールアドレスで登録した人はそのまま入れる */
+    btn.disabled=true;
+    p=auth.signInWithEmailAndPassword(rawId,pass);
   } else {
-    p=auth.signInWithEmailAndPassword(email,pass);
+    var loginId=normalizeIdInput(rawId);
+    if (!ID_PATTERN.test(loginId)){
+      fail("IDは半角の英字・数字・_（アンダーバー）で3〜20文字、最初は英字です。前にメールアドレスで登録した人は、メールアドレスを入れてね。");
+      return;
+    }
+    btn.disabled=true;
+    p=auth.signInWithEmailAndPassword(idToInternalEmail(loginId),pass);
   }
-  p.catch(function(e){ err.textContent=authErrorJa(e); err.classList.remove("hidden"); })
+  p.catch(function(e){
+      pendingSignupName="";
+      fail(authErrorJa(e));
+    })
    .then(function(){ btn.disabled=false; });
 });
 function onAuthChanged(user){
@@ -1141,6 +1525,7 @@ function onAuthChanged(user){
     conn.pendingSince=0; conn.lastServerAt=0; conn.startedAt=0;
     conn.fromCache={}; conn.cacheSince=0;
     friendships=[]; conversations=[]; currentConvId=null; currentConv=null;
+    notifyPrefs={enabled:false, sound:true}; resetNotifyState();
     userCache={}; userCacheAt={}; userFetchInFlight={};
     replyState=null; lastMsgs=[]; failedByConv={};
     lastTalksHTML=null; lastFriendsHTML=null; lastSearchHTML=null; lastHeadSig="";
@@ -1160,6 +1545,7 @@ function onAuthChanged(user){
       if (!me || me.uid!==user.uid) return;
       authReadyUid=user.uid;
       conn.startedAt=Date.now(); conn.lastServerAt=0;
+      initNotifyPrefs(); resetNotifyState();
       show("appScreen");
       renderMe(); renderCustomStamps();
       listenFriendships(); listenConversations();
@@ -1264,9 +1650,10 @@ function listenFriendships(){
       if (!me || me.uid!==uid) return;
       noteSnapshot(snap,"friendships");
       listenerAttempts.friendships=0; clearListenerErrorIfOk();
-      if (!first && snap.docChanges().length===0){ updateConnUI(); return; }
+      if (!first && snap.docChanges().length===0){ seedFriendNotify(snap); updateConnUI(); return; }
       first=false;
       friendships=snap.docs.map(function(d){ var x=d.data(); x.id=d.id; return x; });
+      checkFriendshipsNotify(snap);
       var incoming=friendships.filter(function(f){ return f.status==="pending"&&f.requestedBy!==me.uid; }).length;
       var badge=$("reqBadge");
       badge.textContent=incoming; badge.classList.toggle("hidden", incoming===0);
@@ -1414,7 +1801,7 @@ function listenConversations(){
       if (!me || me.uid!==uid) return;
       noteSnapshot(snap,"conversations");
       listenerAttempts.conversations=0; clearListenerErrorIfOk();
-      if (!first && snap.docChanges().length===0){ updateConnUI(); return; }
+      if (!first && snap.docChanges().length===0){ seedMsgNotify(snap); updateConnUI(); return; }
       first=false;
       conversations=snap.docs.map(function(d){ var x=d.data(); x.id=d.id; return x; })
         .sort(function(a,b){
@@ -1423,7 +1810,8 @@ function listenConversations(){
           if (pa!==pb) return pb-pa;
           return (b.lastAt||0)-(a.lastAt||0);
         });
-      renderTalks();
+      checkConversationsNotify(snap);
+      renderTalks(); updateTitleBadge();
       if (currentConvId){
         var cur=conversations.filter(function(c){ return c.id===currentConvId; })[0];
         if (cur){ currentConv=cur; renderChatHead(); maybeMarkRead(); }
@@ -1554,7 +1942,7 @@ function openConversation(c){
       if (unsubB) unsubB(); unsubB=null; resetBoardState();
     }
     document.body.classList.add("chat-open");
-    renderChatHead(); maybeMarkRead();
+    renderChatHead(); maybeMarkRead(); updateTitleBadge();
     return;
   }
   currentConvId=c.id; currentConv=c;
@@ -1569,7 +1957,7 @@ function openConversation(c){
   $("chatView").classList.remove("hidden");
   $("boardView").classList.remove("open");
   document.body.classList.add("chat-open");
-  renderChatHead(); listenMessages(); maybeMarkRead(); renderTalks();
+  renderChatHead(); listenMessages(); maybeMarkRead(); renderTalks(); updateTitleBadge();
   setTimeout(function(){ $("msgInput").focus(); },80);
 }
 function closeChat(){
@@ -1583,7 +1971,7 @@ function closeChat(){
   $("boardView").classList.remove("open");
   $("noChat").classList.remove("hidden");
   document.body.classList.remove("chat-open");
-  renderTalks();
+  renderTalks(); updateTitleBadge();
 }
 $("backBtn").addEventListener("click", closeChat);
 function renderChatHead(){
@@ -2483,12 +2871,16 @@ function renderSettingsPreview(){
   });
 }
 $("settingsBtn").addEventListener("click", function(){
+  var lid=myLoginId();
+  $("setLoginId").textContent = lid
+    ? "ログインID："+lid+"（他のユーザーには見えません）"
+    : "ログイン方法：登録済みのメールアドレス";
   $("setName").value=myProfile.name;
   $("setStatus").value=myProfile.status||"";
   settingsColor=myProfile.color||"";
   settingsPhoto=validImgData(myProfile.photo)? myProfile.photo : "";
   settingsTheme=myProfile.theme||"auto";
-  renderSettingsColors(); renderSettingsPreview();
+  renderSettingsColors(); renderSettingsPreview(); renderNotifySettings();
   openModal("settingsModal");
 });
 $("avatarPickBtn").addEventListener("click", function(){ $("avatarFile").click(); });
@@ -2525,7 +2917,9 @@ $("saveSettingsBtn").addEventListener("click", function(){
   saveProfile(name, settingsColor, {
     photo:settingsPhoto,
     status:$("setStatus").value.trim(),
-    theme:settingsTheme
+    theme:settingsTheme,
+    notifyEnabled:notifyPrefs.enabled,
+    notifySound:notifyPrefs.sound
   }).then(function(){
     userCacheAt[me.uid]=Date.now();
     renderMe(); renderCustomStamps();
