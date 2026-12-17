@@ -1447,7 +1447,7 @@ function setAuthMode(mode){
   $("authSubmit").textContent = signup ? "登録してはじめる" : "ログイン";
   $("authPass").autocomplete = signup ? "new-password" : "current-password";
   $("authIdLabel").textContent = signup ? "ID（ログイン用・表示名とは別）" : "ID";
-  $("authId").placeholder = signup ? "例：soichi_01" : "IDを入れてね";
+  $("authId").placeholder = signup ? "例：user_01" : "IDを入れてね";
   $("authIdHint").textContent = signup
     ? "半角の英字・数字・_（アンダーバー）で3〜20文字。最初は英字にしてね。大文字は小文字になります。同じIDは他の人と重ねて使えません。"
     : "前にメールアドレスで登録した人は、そのメールアドレスでもログインできます。";
