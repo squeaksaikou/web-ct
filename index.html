@@ -459,8 +459,9 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
         <label for="authPass2">パスワード（確認）</label>
         <input id="authPass2" type="password" minlength="6" autocomplete="new-password" placeholder="もう1回入れてね">
       </div>
-      <div class="note hidden" id="authNote" style="margin-top:4px">メールアドレスは不要です。IDはログイン専用で、他のユーザーには表示されません。<strong>パスワードを忘れると再発行できない</strong>ので、忘れないようにメモしてね。</div>
+      <div class="note hidden" id="authNote" style="margin-top:4px">メールアドレスは不要です。IDはログイン専用で、他のユーザーには表示されません。<strong>パスワードを忘れると再発行できない</strong>ので、忘れないようにメモしてね。前に登録したIDはもう1回登録できないので、その場合はログインしてね。</div>
       <div id="authErr" class="err hidden"></div>
+      <button type="button" id="goLoginBtn" class="btn ghost hidden" style="width:100%;margin-top:10px">ログイン画面へ切り替える</button>
       <button class="btn" id="authSubmit" type="submit" style="width:100%;margin-top:16px">ログイン</button>
     </form>
     <p class="lead" id="authFoot" style="font-size:.82rem;margin-top:16px"></p>
@@ -1435,6 +1436,8 @@ function myLoginId(){
   return "";
 }
 var authMode="login";
+var authBusy=false;        /* 登録・ログインの二重送信防止 */
+var recoveredSignup=false; /* 登録済みIDへの復旧ログイン中かどうか */
 function setAuthMode(mode){
   authMode=mode;
   var signup=mode==="signup";
@@ -1455,9 +1458,13 @@ function setAuthMode(mode){
     ? "他のユーザーに見えるのは表示名だけです。IDは見えません。"
     : "IDとパスワードで、別の端末からでも同じアカウントに入れます。";
   $("authErr").classList.add("hidden");
+  $("goLoginBtn").classList.add("hidden");
 }
-$("tabLogin").addEventListener("click", function(){ setAuthMode("login"); });
-$("tabSignup").addEventListener("click", function(){ setAuthMode("signup"); });
+$("goLoginBtn").addEventListener("click", function(){
+  if (!authBusy) setAuthMode("login");
+});
+$("tabLogin").addEventListener("click", function(){ if (!authBusy) setAuthMode("login"); });
+$("tabSignup").addEventListener("click", function(){ if (!authBusy) setAuthMode("signup"); });
 setAuthMode("login");
 function authErrorJa(e){
   var c=(e&&e.code)||"";
@@ -1467,23 +1474,29 @@ function authErrorJa(e){
       : "このIDはすでに使われています。";
   if (c.indexOf("invalid-email")>=0) return "IDの形が正しくありません。半角の英字・数字・_ で3〜20文字、最初は英字にしてね。";
   if (c.indexOf("weak-password")>=0) return "パスワードは6文字以上にしてね。";
-  if (c.indexOf("user-not-found")>=0||c.indexOf("wrong-password")>=0||c.indexOf("invalid-credential")>=0)
+  if (c.indexOf("user-not-found")>=0||c.indexOf("wrong-password")>=0||
+      c.indexOf("invalid-credential")>=0||c.indexOf("invalid-login-credentials")>=0)
     return "ID（またはメールアドレス）かパスワードが違います。";
+  if (c.indexOf("user-disabled")>=0) return "このアカウントは使えなくなっています。";
   if (c.indexOf("too-many-requests")>=0) return "何回も失敗したので、少し待ってからもう1回試してね。";
   if (c.indexOf("operation-not-allowed")>=0) return "ログインの仕組みがまだ有効になっていません。設定の手順2を確認してね。";
-  if (c.indexOf("network")>=0) return "通信できませんでした。電波を確認してね。";
+  if (c.indexOf("network")>=0||c.indexOf("unavailable")>=0) return "通信できませんでした。電波を確認してね。";
+  if (c.indexOf("internal-error")>=0) return "サーバー側でうまくいきませんでした。少し待ってからもう1回試してね。";
   if (c.indexOf("permission")>=0) return "データベースのルールで止められました。設定の手順4のルール貼り替えを確認してね。";
   return "うまくいきませんでした（"+(c||e.message||"不明なエラー")+"）";
 }
 $("authForm").addEventListener("submit", function(ev){
   ev.preventDefault();
+  if (authBusy) return; /* 連打・Enter連打での二重送信を止める */
   var rawId=$("authId").value.trim(), pass=$("authPass").value;
   var err=$("authErr"); err.classList.add("hidden");
+  $("goLoginBtn").classList.add("hidden");
   function fail(msg){ err.textContent=msg; err.classList.remove("hidden"); }
   if (!auth){ fail("まだ準備中です。少し待ってからもう1回押してね。"); return; }
   var btn=$("authSubmit");
-  var p;
-  if (authMode==="signup"){
+  var mode=authMode;
+  var internalEmail=null, loginEmail=null;
+  if (mode==="signup"){
     var name=$("authName").value.trim();
     if (!name){ fail("表示名を入れてね。フレンド検索で出てくる名前です。"); return; }
     var id=normalizeIdInput(rawId);
@@ -1494,30 +1507,71 @@ $("authForm").addEventListener("submit", function(ev){
     if (pass.length<6){ fail("パスワードは6文字以上にしてね。"); return; }
     if (pass!==$("authPass2").value){ fail("パスワードと確認用が違います。同じものを入れてね。"); return; }
     pendingSignupName=name;
-    btn.disabled=true;
-    p=auth.createUserWithEmailAndPassword(idToInternalEmail(id),pass);
-  } else if (rawId.indexOf("@")>=0){
-    /* 互換：前にメールアドレスで登録した人はそのまま入れる */
-    btn.disabled=true;
-    p=auth.signInWithEmailAndPassword(rawId,pass);
+    internalEmail=idToInternalEmail(id);
   } else {
-    var loginId=normalizeIdInput(rawId);
-    if (!ID_PATTERN.test(loginId)){
-      fail("IDは半角の英字・数字・_（アンダーバー）で3〜20文字、最初は英字です。前にメールアドレスで登録した人は、メールアドレスを入れてね。");
-      return;
+    var emailLike=rawId.replace(/＠/g,"@");
+    if (emailLike.indexOf("@")>=0){
+      /* 互換：前にメールアドレスで登録した人はそのまま入れる */
+      loginEmail=emailLike.toLowerCase();
+    } else {
+      var loginId=normalizeIdInput(rawId);
+      if (!ID_PATTERN.test(loginId)){
+        fail("IDは半角の英字・数字・_（アンダーバー）で3〜20文字、最初は英字です。前にメールアドレスで登録した人は、メールアドレスを入れてね。");
+        return;
+      }
+      loginEmail=idToInternalEmail(loginId);
     }
-    btn.disabled=true;
-    p=auth.signInWithEmailAndPassword(idToInternalEmail(loginId),pass);
   }
-  p.catch(function(e){
-      pendingSignupName="";
-      fail(authErrorJa(e));
-    })
-   .then(function(){ btn.disabled=false; });
+  authBusy=true;
+  btn.disabled=true;
+  var btnText=btn.textContent;
+  btn.textContent = mode==="signup" ? "登録中…" : "ログイン中…";
+  function done(){
+    authBusy=false;
+    btn.disabled=false;
+    btn.textContent=btnText;
+  }
+  function succeed(cred){
+    done();
+    /* onAuthStateChanged が来ない場合（同じアカウントで入り直した等）でも
+       プロフィール読み込みへ進めるよう、ここからも直接呼ぶ */
+    if (cred && cred.user) enterApp(cred.user);
+  }
+  function failWith(e){
+    pendingSignupName=""; recoveredSignup=false;
+    done();
+    fail(authErrorJa(e));
+  }
+  if (mode==="signup"){
+    auth.createUserWithEmailAndPassword(internalEmail,pass).then(succeed, function(e){
+      var c=(e&&e.code)||"";
+      if (c.indexOf("email-already-in-use")<0){ failWith(e); return; }
+      /* このIDのアカウントがすでにある。1回目の登録でアカウントだけ作られて
+         プロフィール保存や画面遷移で止まっていた場合、自分自身と衝突する。
+         同じID・パスワードでログインできれば自分のアカウントなので、
+         プロフィールがなければ表示名で作って登録を完了する（enterApp側）。 */
+      recoveredSignup=true;
+      auth.signInWithEmailAndPassword(internalEmail,pass).then(succeed, function(e2){
+        var c2=(e2&&e2.code)||"";
+        pendingSignupName=""; recoveredSignup=false;
+        done();
+        if (c2.indexOf("wrong-password")>=0||c2.indexOf("invalid-credential")>=0||
+            c2.indexOf("invalid-login-credentials")>=0||c2.indexOf("user-not-found")>=0){
+          fail("このIDはすでに登録されています。自分のIDなら、パスワードが登録したときのものと違います。パスワードを確認して、ログイン画面から入ってね。別の人のIDなら、違うIDにしてね。");
+          $("goLoginBtn").classList.remove("hidden");
+        } else {
+          fail(authErrorJa(e2));
+        }
+      });
+    });
+  } else {
+    auth.signInWithEmailAndPassword(loginEmail,pass).then(succeed, failWith);
+  }
 });
 function onAuthChanged(user){
   if (!user){
     me=null; myProfile=null; authReadyUid=null;
+    profileLoadingUid=null; recoveredSignup=false;
     [unsubF,unsubC,unsubM,unsubB].forEach(function(u){ if(u) u(); });
     unsubF=unsubC=unsubM=unsubB=null;
     for (var k in listenerRetryTimers) clearTimeout(listenerRetryTimers[k]);
@@ -1536,13 +1590,25 @@ function onAuthChanged(user){
     show("authScreen");
     return;
   }
+  enterApp(user);
+}
+var profileLoadingUid=null;
+var lastProfileCreated=false;
+/* ログイン・登録・復旧ログインのどれでもここを通る。
+   プロフィールがまだないアカウント（登録途中で止まった等）は
+   ensureProfile がここで作るので、そのまま使い始められる。 */
+function enterApp(user){
+  if (!user) return;
   if (authReadyUid===user.uid && me && me.uid===user.uid) return;
+  if (profileLoadingUid===user.uid) return;
   me=user;
+  profileLoadingUid=user.uid;
   var attempt=0;
   (function tryProfile(){
     attempt++;
     ensureProfile().then(function(){
       if (!me || me.uid!==user.uid) return;
+      profileLoadingUid=null;
       authReadyUid=user.uid;
       conn.startedAt=Date.now(); conn.lastServerAt=0;
       initNotifyPrefs(); resetNotifyState();
@@ -1550,11 +1616,19 @@ function onAuthChanged(user){
       renderMe(); renderCustomStamps();
       listenFriendships(); listenConversations();
       updateConnUI();
+      if (recoveredSignup){
+        recoveredSignup=false;
+        toast(lastProfileCreated
+          ? "このIDは登録済みだったので、登録の続きを完了しました"
+          : "このIDは登録済みだったので、そのままログインしました");
+      }
     }).catch(function(e){
       if (!me || me.uid!==user.uid) return;
       if (attempt<3){ setTimeout(tryProfile, 1500*attempt); return; }
+      profileLoadingUid=null;
+      recoveredSignup=false;
       var err=$("authErr");
-      err.textContent="プロフィールを読み込めませんでした："+authErrorJa(e)+" 電波を確認して再読み込みしてね。";
+      err.textContent="プロフィールを読み込めませんでした："+authErrorJa(e)+" 電波を確認して、もう1回ボタンを押すか再読み込みしてね。";
       err.classList.remove("hidden");
       show("authScreen");
     });
@@ -1564,12 +1638,17 @@ function ensureProfile(){
   var ref=db.collection("users").doc(me.uid);
   return ref.get().then(function(snap){
     if (snap.exists){
+      lastProfileCreated=false;
       myProfile=snap.data(); myProfile.uid=me.uid;
-      if (pendingSignupName && myProfile.name!==pendingSignupName){
+      /* 登録済みアカウントへの復旧ログインで、すでにある表示名は上書きしない。
+         仮の名前「ユーザー」のままのときだけ、登録画面で入れた表示名にする */
+      if (pendingSignupName && myProfile.name==="ユーザー"){
+        lastProfileCreated=true;
         return saveProfile(pendingSignupName, myProfile.color||"");
       }
       return null;
     }
+    lastProfileCreated=true;
     var name=pendingSignupName || me.displayName || "ユーザー";
     return saveProfile(name, "");
   }).then(function(){ pendingSignupName=""; userCache[me.uid]=myProfile; });
