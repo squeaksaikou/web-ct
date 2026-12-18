@@ -17,28 +17,34 @@
 <style>
 :root{
   --bg:#ffffff; --panel:#ffffff; --panel2:#efefef; --ink:#000000; --sub:#737373;
-  --line:#dbdbdb; --green:#0095f6; --green-d:#1877f2; --green-soft:#e8f4fe;
-  --chat-bg:#ffffff; --bubble-me:#3797f0; --bubble-other:#efefef;
+  --line:#dbdbdb; --green:#06c755; --green-d:#049e44; --green-soft:#e5f7ec;
+  --chat-bg:#9db8d6; --bubble-me:#06c755; --bubble-other:#ffffff;
+  --grad-green:linear-gradient(135deg,#37d67a 0%,#06c755 52%,#00a651 100%);
+  --chat-grad:linear-gradient(180deg,#aec6e0 0%,#93aed0 100%);
   --danger:#e5484d; --amber:#f5a623; --shadow:0 10px 30px rgba(20,40,30,.14);
-  --radius:16px; --on-chat:#737373; --on-chat-sub:#8e8e8e;
+  --radius:16px; --on-chat:#ffffff; --on-chat-sub:rgba(255,255,255,.88);
   --err-bg:#fdecec; --err-ink:#c13515;
 }
 @media (prefers-color-scheme: dark){
   :root:not([data-theme="light"]){
     --bg:#000000; --panel:#000000; --panel2:#262626; --ink:#f5f5f5; --sub:#a8a8a8;
-    --line:#262626; --green:#0095f6; --green-d:#0095f6; --green-soft:#0d2c44;
-    --chat-bg:#000000; --bubble-me:#3797f0; --bubble-other:#262626;
+    --line:#262626; --green:#06c755; --green-d:#2bd96f; --green-soft:#0e3520;
+    --chat-bg:#22344a; --bubble-me:#06c755; --bubble-other:#2e4055;
+    --grad-green:linear-gradient(135deg,#37d67a 0%,#06c755 52%,#00a651 100%);
+    --chat-grad:linear-gradient(180deg,#2a3f58 0%,#1f3045 100%);
     --shadow:0 10px 30px rgba(0,0,0,.45);
-    --on-chat:#a8a8a8; --on-chat-sub:#8e8e8e;
+    --on-chat:#dbe7f3; --on-chat-sub:#a9bccd;
     --err-bg:#3a1d1f; --err-ink:#ffb4b8;
   }
 }
 :root[data-theme="dark"]{
   --bg:#000000; --panel:#000000; --panel2:#262626; --ink:#f5f5f5; --sub:#a8a8a8;
-  --line:#262626; --green:#0095f6; --green-d:#0095f6; --green-soft:#0d2c44;
-  --chat-bg:#000000; --bubble-me:#3797f0; --bubble-other:#262626;
+  --line:#262626; --green:#06c755; --green-d:#2bd96f; --green-soft:#0e3520;
+  --chat-bg:#22344a; --bubble-me:#06c755; --bubble-other:#2e4055;
+  --grad-green:linear-gradient(135deg,#37d67a 0%,#06c755 52%,#00a651 100%);
+  --chat-grad:linear-gradient(180deg,#2a3f58 0%,#1f3045 100%);
   --shadow:0 10px 30px rgba(0,0,0,.45);
-  --on-chat:#a8a8a8; --on-chat-sub:#8e8e8e;
+  --on-chat:#dbe7f3; --on-chat-sub:#a9bccd;
   --err-bg:#3a1d1f; --err-ink:#ffb4b8;
 }
 *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
@@ -387,14 +393,17 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
 
 /* ---------- Instagram DM style ---------- */
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif}
-.btn{border-radius:10px;font-weight:600;padding:10px 18px}
+.btn{border-radius:12px;font-weight:700;padding:10px 18px;background:var(--grad-green)}
+.btn:hover{background:linear-gradient(135deg,#2cc96e 0%,#05b34e 52%,#009444 100%)}
+.btn.danger:hover{background:#d13a3f}
+::selection{background:#b7f0cd}
 .btn.ghost{background:var(--panel2)}
 input,textarea{border-radius:10px}
 .card{border-radius:14px;box-shadow:none}
-.brand .logo{background:linear-gradient(45deg,#feda75,#fa7e1e,#d62976,#962fbf,#4f5bd5);border-radius:16px}
+.brand .logo{background:var(--grad-green);border-radius:16px}
 .tabs{background:none;border-bottom:1px solid var(--line);border-radius:0;padding:0;margin:16px 0 8px}
 .tabs button{border-radius:0;color:var(--sub);font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px}
-.tabs button.on{background:none;box-shadow:none;color:var(--ink);border-bottom-color:var(--ink)}
+.tabs button.on{background:none;box-shadow:none;color:var(--ink);border-bottom-color:var(--green)}
 #authScreen input{background:var(--panel2);border-color:transparent;border-radius:10px;padding:13px 14px}
 #authScreen input:focus{border-color:var(--sub);background:var(--panel)}
 .gen-id-box{background:var(--panel2);border-radius:14px;padding:14px 16px;margin:14px 0}
@@ -416,13 +425,13 @@ input,textarea{border-radius:10px}
 .side-tabs{gap:0;padding:8px 0 0;border-bottom:1px solid var(--line)}
 .side-tabs button{background:none;border-radius:0;color:var(--sub);font-weight:600;
   border-bottom:2px solid transparent;margin-bottom:-1px;padding:10px 4px}
-.side-tabs button.on{background:none;color:var(--ink);border-bottom-color:var(--ink)}
+.side-tabs button.on{background:none;color:var(--ink);border-bottom-color:var(--green)}
 .side-tabs .badge{top:2px;right:calc(50% - 34px);background:#ff3040}
 .side-body{padding:6px 6px 16px}
 .row{border-radius:12px;padding:9px 10px;min-height:74px;gap:13px}
 .row .avatar{width:56px;height:56px;font-size:1.25rem}
 .avatar-ring{flex:none;border-radius:50%;padding:2.5px;
-  background:linear-gradient(45deg,#feda75,#fa7e1e,#d62976,#962fbf,#4f5bd5)}
+  background:var(--grad-green)}
 .avatar-ring .avatar{border:2.5px solid var(--panel)}
 .row .t{font-weight:600;font-size:.98rem}
 .row .s{font-size:.88rem;margin-top:3px}
@@ -437,39 +446,42 @@ input,textarea{border-radius:10px}
 .searchbar input{background:var(--panel2);border-color:transparent;border-radius:11px;padding:11px 14px}
 .searchbar input:focus{background:var(--panel);border-color:var(--sub)}
 
-#noChat{color:var(--ink)}
-#noChat .bubble-ic{width:96px;height:96px;border-radius:50%;background:none;
-  border:2.5px solid var(--ink);color:var(--ink)}
-#noChat p{color:var(--sub);opacity:1}
+#main{background:var(--chat-grad)}
+#noChat{color:#fff}
+#noChat .bubble-ic{width:96px;height:96px;border-radius:50%;background:rgba(255,255,255,.18);
+  border:2.5px solid rgba(255,255,255,.85);color:#fff}
+#noChat p{color:rgba(255,255,255,.92);opacity:1}
 .chat-head{padding:10px 12px;gap:10px}
 .chat-head .t{font-size:1rem;font-weight:700}
 .chat-head .avatar.sm{width:38px;height:38px;font-size:.95rem}
 .chat-head .iconbtn,.board-head .iconbtn{color:var(--ink)}
 #messages{padding:18px 14px 12px}
-.date-sep span{background:none;color:var(--sub);font-size:.78rem;font-weight:600}
-.sys-msg span{background:none;color:var(--sub)}
+.date-sep span{background:rgba(38,54,72,.45);color:#fff;font-size:.76rem;font-weight:700;padding:4px 13px}
+.sys-msg span{background:rgba(38,54,72,.4);color:#fff}
 .msg{margin:2px 0;gap:8px}
 .msg .avatar.sm{width:28px;height:28px;font-size:.75rem;align-self:flex-end;margin-bottom:2px}
-.msg .sender{color:var(--sub);font-weight:500}
-.bubble{border-radius:22px;padding:8px 14px;box-shadow:none;font-size:.96rem;line-height:1.45}
-.msg.me .bubble{color:#fff;border-bottom-right-radius:22px;
-  background:linear-gradient(135deg,#a033ff 0%,#e1306c 55%,#f77737 130%)}
-.msg.other .bubble{border-bottom-left-radius:22px}
-.bubble.img-only{padding:0;overflow:hidden;border-radius:22px;background:none}
+.msg .sender{color:var(--on-chat);font-weight:700;text-shadow:0 1px 2px rgba(30,50,70,.4)}
+.bubble{border-radius:18px;padding:8px 13px;box-shadow:0 1px 2px rgba(30,50,70,.18);font-size:.96rem;line-height:1.5}
+.msg.me .bubble{color:#0a2e18;border-bottom-right-radius:6px;background:var(--grad-green)}
+.msg.other .bubble{border-bottom-left-radius:6px}
+.bubble.img-only{padding:0;overflow:hidden;border-radius:18px;background:none}
 .msg.me .bubble.img-only{background:none}
-.bubble.img-only img{border-radius:22px}
+.bubble.img-only img{border-radius:18px}
+.msg.me .file-ic{background:rgba(255,255,255,.55);color:#046c2e}
+.msg.me .file-size{color:rgba(10,46,24,.72)}
 .quote{background:var(--panel2);color:var(--sub);border-radius:16px}
-.msg .meta{color:var(--sub)}
-.msg .del,.msg .replybtn{color:var(--sub)}
+.msg .meta{color:var(--on-chat-sub);text-shadow:0 1px 2px rgba(30,50,70,.35)}
+.msg .del,.msg .replybtn{color:var(--on-chat)}
 .composer-wrap{border-top:0;padding:8px 12px calc(10px + max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px)))}
 .composer{border:1.5px solid var(--line);border-radius:999px;padding:4px 5px;align-items:center;gap:2px;background:var(--panel)}
+.composer:focus-within{border-color:var(--green);box-shadow:0 0 0 3px rgba(6,199,85,.16)}
 .composer textarea{background:none;border:0;border-radius:0;padding:8px 8px;min-width:0}
 .composer textarea:focus{border:0;background:none}
 .composer .iconbtn{width:38px;height:38px;color:var(--ink)}
-#imgBtn{background:var(--green);color:#fff;width:36px;height:36px}
-#imgBtn:hover{background:var(--green-d);color:#fff}
-#sendBtn{width:auto;height:38px;border-radius:999px;background:none;color:var(--green);
-  font-weight:700;font-size:.95rem;padding:0 10px;flex:none}
+#imgBtn{background:var(--grad-green);color:#fff;width:36px;height:36px}
+#imgBtn:hover{background:var(--grad-green);color:#fff}
+#sendBtn{width:auto;height:38px;border-radius:999px;background:var(--grad-green);color:#fff;
+  font-weight:800;font-size:.95rem;padding:0 17px;flex:none;box-shadow:0 2px 8px rgba(6,199,85,.35)}
 #sendBtn:disabled{opacity:0;pointer-events:none;width:0;padding:0;overflow:hidden}
 #replyBar{background:var(--panel2);border-radius:16px}
 #replyBar .rn{color:var(--green)}
@@ -493,7 +505,7 @@ input,textarea{border-radius:10px}
 .board-tool{display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border-radius:999px;
   background:var(--panel2);font-weight:600;font-size:.88rem;min-height:38px;color:var(--ink)}
 .board-tool svg{width:19px;height:19px}
-.board-tool.on{background:var(--ink);color:var(--panel)}
+.board-tool.on{background:var(--grad-green);color:#fff}
 .board-hint{color:var(--sub);font-size:.82rem;line-height:1.5;flex:1;min-width:150px}
 .board-img-controls{display:none;align-items:center;gap:7px;flex-wrap:wrap;
   padding:8px 12px;border-bottom:1px solid var(--line);background:var(--green-soft)}
@@ -508,6 +520,36 @@ input,textarea{border-radius:10px}
   .msg .col{max-width:74%}
   .board-head .t{min-width:0}
 }
+
+/* ---------- typing indicator / LIVE CT ---------- */
+#typingBar{display:none;flex:none;max-height:34dvh;overflow-y:auto;
+  padding:2px 14px 9px;background:transparent}
+#typingBar.open{display:block}
+.typing-row{display:flex;gap:8px;align-items:flex-end;margin:4px 0}
+.typing-row .avatar.sm{width:28px;height:28px;font-size:.75rem;margin-bottom:2px}
+.typing-row .col{max-width:min(74%,520px);display:flex;flex-direction:column;min-width:0}
+.typing-sender{font-size:.74rem;color:var(--on-chat);font-weight:700;margin:0 4px 3px;
+  text-shadow:0 1px 2px rgba(30,50,70,.4)}
+.typing-bubble{background:var(--bubble-other);color:var(--ink);border-radius:18px;
+  border-bottom-left-radius:6px;padding:8px 13px;line-height:1.5;font-size:.96rem;
+  box-shadow:0 1px 2px rgba(30,50,70,.18);word-break:break-word;white-space:pre-wrap;
+  max-height:22dvh;overflow-y:auto}
+.live-label{display:inline-flex;align-items:center;gap:5px;background:var(--grad-green);
+  color:#fff;font-size:.62rem;font-weight:800;letter-spacing:.09em;border-radius:999px;
+  padding:2px 8px;margin-right:8px;vertical-align:2px;white-space:nowrap}
+.live-label::before{content:"";width:6px;height:6px;border-radius:50%;background:#fff;
+  animation:livePulse 1.2s ease-in-out infinite}
+@keyframes livePulse{0%,100%{opacity:1}50%{opacity:.3}}
+.typing-dots{display:inline-flex;gap:3.5px;margin-left:9px;vertical-align:middle}
+.typing-bubble .typing-dots:first-child{margin-left:1px}
+.typing-dots i{width:7px;height:7px;border-radius:50%;background:var(--green);
+  animation:typingBounce 1.2s ease-in-out infinite}
+.typing-dots i:nth-child(2){animation-delay:.15s}
+.typing-dots i:nth-child(3){animation-delay:.3s}
+@keyframes typingBounce{0%,60%,100%{transform:translateY(0);opacity:.4}
+  30%{transform:translateY(-4px);opacity:1}}
+#liveCtHint{min-height:16px;margin-top:5px;text-align:center;color:var(--sub);
+  font-size:.68rem;line-height:1.4;font-weight:600}
 
 @media (prefers-reduced-motion: reduce){
   *{animation:none !important;transition:none !important;scroll-behavior:auto !important}
@@ -668,6 +710,7 @@ input,textarea{border-radius:10px}
       </div>
       <div id="loadMoreBar"><button id="loadMoreBtn" type="button">もっと前のメッセージを見る</button></div>
       <div id="messages" aria-live="polite"></div>
+      <div id="typingBar" aria-live="polite" aria-label="入力中の相手"></div>
       <div class="composer-wrap">
         <div id="stampTray">
           <div class="stamp-grid" id="stampGrid"></div>
@@ -689,6 +732,7 @@ input,textarea{border-radius:10px}
           <textarea id="msgInput" rows="1" placeholder="メッセージ…"></textarea>
           <button id="sendBtn" aria-label="送信" disabled></button>
         </div>
+        <div id="liveCtHint" aria-hidden="true"></div>
         <input type="file" id="imgFile" accept="image/*" class="hidden">
         <input type="file" id="stampFile" accept="image/*" class="hidden">
         <input type="file" id="anyFile" multiple class="hidden">
@@ -777,6 +821,15 @@ input,textarea{border-radius:10px}
       <button data-theme-val="auto">自動</button>
       <button data-theme-val="light">ライト</button>
       <button data-theme-val="dark">ダーク</button>
+    </div>
+    <div class="sec-title" style="margin-left:0">LIVE CT</div>
+    <p class="notify-status">オンだと、送信前の入力途中の文字が相手にそのまま見えます。オフだと文字は送られず、入力中は「・・・」だけ表示されます。</p>
+    <div class="notify-row">
+      <span class="grow">入力途中の文字を見せる</span>
+      <div class="seg" id="liveCtSeg">
+        <button type="button" data-live-val="on">オン</button>
+        <button type="button" data-live-val="off">オフ</button>
+      </div>
     </div>
     <div class="sec-title" style="margin-left:0">通知</div>
     <p class="notify-status" id="notifyStatus"></p>
@@ -881,7 +934,7 @@ input,textarea{border-radius:10px}
    下の EMBEDDED_CONFIG に、みんなで使う firebaseConfig を
    組み込み済み。開いた人はそのまま同じ場所につながる。
    ============================================================ */
-var APP_VERSION = "2026.12.19-2";
+var APP_VERSION = "2026.12.19-3";
 var EMBEDDED_CONFIG = {
   apiKey: "AIzaSyDwySkzZHuGsHWwseK3BbSXn14jfq28fU8",
   authDomain: "web-c13a3.firebaseapp.com",
@@ -1178,6 +1231,13 @@ var conn={lastServerAt:0,pendingSince:0,pending:{},fromCache:{},cacheSince:0,rec
 var userFetchAttemptAt={};
 var lastFriendsSig="", lastTalksSig="", lastEmptySearchSig="";
 var markReadTimer=null, markReadPendingKey="";
+/* LIVE CT（入力中表示）: conversations文書の typing.<uid> を
+   ドット記法で部分更新する。既存ルール（メンバーはupdate可）のままで
+   済み、lastAt・lastMessage・未読数には触らないので一覧の順番や
+   未読は変わらない */
+var liveSentCid=null, liveSentRaw=null, liveLastWriteAt=0;
+var liveTimer=null, livePending=null, lastTypingSig="";
+var LIVE_TYPING_TTL_MS=8000, LIVE_WRITE_MS=400;
 var listenerAttempts={}, listenerRetryTimers={};
 
 function show(id){
@@ -1632,12 +1692,18 @@ window.addEventListener("online", function(){ updateConnUI(); forceReconnect(fal
 window.addEventListener("offline", updateConnUI);
 document.addEventListener("visibilitychange", function(){
   updateTitleBadge();
-  if (document.visibilityState==="hidden"){ conn.hiddenAt=Date.now(); return; }
+  if (document.visibilityState==="hidden"){
+    conn.hiddenAt=Date.now();
+    /* 画面を離れたら入力途中の文字は相手の画面から消す */
+    clearLiveTyping(currentConvId);
+    return;
+  }
   /* 裏に回っている間に通信が切れたままになることがあるので、戻ったら張り直す */
   if (conn.hiddenAt && Date.now()-conn.hiddenAt>20000) forceReconnect(false);
   maybeMarkRead();
   conn.hiddenAt=0; updateConnUI();
 });
+window.addEventListener("pagehide", function(){ clearLiveTyping(currentConvId); });
 window.addEventListener("pageshow", function(e){
   if (e.persisted) forceReconnect(false);
 });
@@ -1988,6 +2054,9 @@ function onAuthChanged(user){
     lastFriendshipsSig=""; lastConversationsSig="";
     lastFriendsSig=""; lastTalksSig=""; lastEmptySearchSig="";
     clearTimeout(markReadTimer); markReadTimer=null; markReadPendingKey="";
+    clearTimeout(liveTimer); liveTimer=null; livePending=null;
+    liveSentCid=null; liveSentRaw=null; lastTypingSig="";
+    if ($("typingBar")){ $("typingBar").innerHTML=""; $("typingBar").classList.remove("open"); }
     replyState=null; lastMsgs=[]; failedByConv={};
     lastTalksHTML=null; lastFriendsHTML=null; lastSearchHTML=null; lastHeadSig="";
     lastSearch=[]; searchState="idle"; searchError="";
@@ -2685,7 +2754,13 @@ function listenConversations(){
       if (changed){ renderTalks(); updateTitleBadge(); }
       if (currentConvId){
         var cur=conversations.filter(function(c){ return c.id===currentConvId; })[0];
-        if (cur){ currentConv=cur; if (changed){ renderChatHead(); maybeMarkRead(); } }
+        if (cur){
+          currentConv=cur;
+          if (changed){ renderChatHead(); maybeMarkRead(); }
+          /* typingだけの更新では changed=false（一覧・未読は不変）。
+             入力中バブルだけここで追従させる */
+          renderTyping();
+        }
         else if (currentConv){ closeChat(); toast("このトークから外れました"); }
       }
       updateConnUI();
@@ -2707,7 +2782,7 @@ function convAvatar(c, map, cls){
   if (c.type==="group" && validImgData(c.photo))
     return '<div class="avatar '+(cls||"")+'" aria-hidden="true"><img src="'+c.photo+'" alt=""></div>';
   if (c.type==="group")
-    return '<div class="avatar '+(cls||"")+'" style="background:linear-gradient(135deg,#a033ff,#e1306c)" aria-hidden="true">'+
+    return '<div class="avatar '+(cls||"")+'" style="background:linear-gradient(135deg,#37d67a,#00a651)" aria-hidden="true">'+
       '<svg viewBox="0 0 24 24" width="56%" height="56%" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19M16 5.4a3.2 3.2 0 0 1 0 5.9M17.8 14.7c1.5.7 2.4 2.1 2.7 4.3"/></svg></div>';
   return avatarHTML(map[otherOf(c.members)], cls);
 }
@@ -2820,8 +2895,11 @@ function openConversation(c){
     }
     document.body.classList.add("chat-open");
     renderChatHead(); maybeMarkRead(); updateTitleBadge();
+    renderTyping(); renderLiveCtHint();
     return;
   }
+  /* 別のトークへ移ったら、前のトークの入力中表示を消す */
+  if (currentConvId && currentConvId!==c.id) clearLiveTyping(currentConvId);
   currentConvId=c.id; currentConv=c;
   if (typeof clearReply==="function") clearReply();
   if (unsubB) unsubB(); unsubB=null; resetBoardState();
@@ -2836,9 +2914,11 @@ function openConversation(c){
   $("boardView").classList.remove("open");
   document.body.classList.add("chat-open");
   renderChatHead(); listenMessages(); maybeMarkRead(); renderTalks(); updateTitleBadge();
+  renderTyping(); renderLiveCtHint();
   setTimeout(function(){ $("msgInput").focus(); },80);
 }
 function closeChat(){
+  clearLiveTyping(currentConvId);
   clearTimeout(markReadTimer); markReadTimer=null; markReadPendingKey="";
   currentConvId=null; currentConv=null;
   if (unsubM) unsubM(); if (unsubB) unsubB(); unsubM=unsubB=null;
@@ -2850,6 +2930,7 @@ function closeChat(){
   $("boardView").classList.remove("open");
   $("noChat").classList.remove("hidden");
   document.body.classList.remove("chat-open");
+  renderTyping();
   renderTalks(); updateTitleBadge();
 }
 $("backBtn").addEventListener("click", closeChat);
@@ -2908,6 +2989,168 @@ function maybeMarkRead(){
 function isNearBottom(box){
   return box.scrollHeight-box.scrollTop-box.clientHeight<160;
 }
+
+/* ---------- 入力中表示 / LIVE CT ----------
+   自分の入力は conversations/{cid}.typing.<自分のuid> に
+   {text, at} を書く。LIVE CTオフのときは text を空にして
+   「・・・」だけ出す（文字そのものは端末から出ない）。
+   書き込みは400msに間引き、内容が変わったときだけ。
+   相手側は at が8秒以内のものだけ表示するので、消し忘れや
+   強制終了でも数秒で自動的に消える。at はサーバー時刻なので
+   端末時計のずれでも表示が残り続けない。 */
+function liveCtEnabled(){
+  return !(myProfile && myProfile.liveCt===false);
+}
+function renderLiveCtHint(){
+  var el=$("liveCtHint"); if (!el) return;
+  var has=!!(typeof msgInput!=="undefined" && msgInput && msgInput.value.trim());
+  var shared=has && currentConvId &&
+    (liveSentCid===currentConvId ||
+     (livePending && livePending.cid===currentConvId));
+  el.textContent=!shared? ""
+    : liveCtEnabled()? "LIVE CT：入力途中の文字が相手に見えています"
+    : "入力中は「・・・」だけ相手に見えます";
+}
+function renderLiveCtSettings(){
+  var seg=$("liveCtSeg"); if (!seg) return;
+  seg.querySelectorAll("[data-live-val]").forEach(function(b){
+    b.classList.toggle("on", (b.dataset.liveVal==="on")===liveCtEnabled());
+  });
+}
+function writeLiveTypingNow(cid, raw){
+  if (!me || !db || !cid) return;
+  var payload=liveCtEnabled()? raw.slice(0,1000) : "";
+  var upd={};
+  upd["typing."+me.uid]={ text:payload,
+    at:firebase.firestore.FieldValue.serverTimestamp() };
+  liveSentCid=cid; liveSentRaw=raw; liveLastWriteAt=Date.now();
+  db.collection("conversations").doc(cid).update(upd).catch(function(){});
+}
+function queueLiveTyping(){
+  renderLiveCtHint();
+  if (!me || !db || !currentConvId) return;
+  var cid=currentConvId, raw=msgInput.value;
+  /* 入力欄を空にしたら即クリア */
+  if (!raw.trim()){ clearLiveTyping(cid); return; }
+  if (livePending && livePending.cid===cid && livePending.raw===raw) return;
+  if (liveSentCid===cid && liveSentRaw===raw){
+    /* 送った内容まで戻ってきたら、待ち中の書き込みは不要 */
+    clearTimeout(liveTimer); liveTimer=null; livePending=null;
+    return;
+  }
+  var wait=LIVE_WRITE_MS-(Date.now()-liveLastWriteAt);
+  if (wait<=0){
+    clearTimeout(liveTimer); liveTimer=null; livePending=null;
+    writeLiveTypingNow(cid, raw);
+    renderLiveCtHint();
+    return;
+  }
+  /* 間引き中は最新の内容だけ覚えて、期限が来たら1回書く */
+  livePending={cid:cid, raw:raw};
+  clearTimeout(liveTimer);
+  liveTimer=setTimeout(function(){
+    liveTimer=null;
+    var pend=livePending; livePending=null;
+    if (!pend || !me || currentConvId!==pend.cid) return;
+    if (msgInput.value!==pend.raw){ queueLiveTyping(); return; }
+    writeLiveTypingNow(pend.cid, pend.raw);
+    renderLiveCtHint();
+  }, wait);
+  renderLiveCtHint();
+}
+function clearLiveTyping(cid){
+  if (livePending && livePending.cid===cid){
+    clearTimeout(liveTimer); liveTimer=null; livePending=null;
+  }
+  if (!cid || liveSentCid!==cid || liveSentRaw===null) return null;
+  liveSentCid=null; liveSentRaw=null;
+  if (!me || !db) return null;
+  var upd={};
+  upd["typing."+me.uid]=firebase.firestore.FieldValue.delete();
+  return db.collection("conversations").doc(cid).update(upd).catch(function(){});
+}
+/* 送信時はメッセージと同じバッチで typing を消すので、
+   ここでは手元の状態だけ片付ける（別書き込みを増やさない） */
+function cancelLiveTypingLocal(cid){
+  if (livePending && livePending.cid===cid){
+    clearTimeout(liveTimer); liveTimer=null; livePending=null;
+  }
+  if (liveSentCid===cid){ liveSentCid=null; liveSentRaw=null; }
+}
+function forceLiveTypingRefresh(){
+  renderLiveCtHint();
+  if (!me || !db || !currentConvId) return;
+  var raw=msgInput.value;
+  if (!raw.trim()){ clearLiveTyping(currentConvId); return; }
+  clearTimeout(liveTimer); liveTimer=null; livePending=null;
+  writeLiveTypingNow(currentConvId, raw);
+  renderLiveCtHint();
+}
+function activeTypers(conv){
+  if (!conv || !conv.typing || !me || !Array.isArray(conv.members)) return [];
+  var now=Date.now(), out=[];
+  Object.keys(conv.typing).forEach(function(uid){
+    if (uid===me.uid) return;
+    if (conv.members.indexOf(uid)<0) return;
+    var e=conv.typing[uid];
+    if (!e || typeof e!=="object") return;
+    var at=toMs(e.at);
+    if (!at) return;
+    var age=now-at;
+    if (age>LIVE_TYPING_TTL_MS || age<-15000) return;
+    out.push({ uid:uid,
+      text:(typeof e.text==="string"? e.text.slice(0,1000) : ""),
+      order:conv.members.indexOf(uid) });
+  });
+  /* メンバー順で固定して、入力のたびに並びが跳ねないようにする */
+  out.sort(function(a,b){ return a.order-b.order; });
+  return out;
+}
+function renderTyping(){
+  var bar=$("typingBar"); if (!bar) return;
+  var typers=(me && currentConv && currentConvId)? activeTypers(currentConv) : [];
+  if (!typers.length){
+    if (lastTypingSig!==""){
+      lastTypingSig=""; bar.innerHTML=""; bar.classList.remove("open");
+    }
+    return;
+  }
+  var isGroup=currentConv.type==="group";
+  var sig=currentConvId+"|"+(isGroup?"g":"d")+"|"+typers.map(function(t){
+    return t.uid+"|"+t.text+"|"+userSummary(t.uid);
+  }).join(";");
+  /* 内容が同じならDOMを作り直さない（・・・のアニメーションが
+     毎秒リスタートしたり、ちらついたりしないように） */
+  if (sig===lastTypingSig) return;
+  var box=$("messages"), wasNear=box? isNearBottom(box) : false;
+  lastTypingSig=sig;
+  var dots='<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  bar.innerHTML=typers.map(function(t){
+    var user=userCache[t.uid]||{uid:t.uid, name:"…"};
+    var inner=t.text
+      ? '<span class="live-label">LIVE CT</span>'
+        +'<span class="live-text">'+esc(t.text)+'</span>'+dots
+      : dots;
+    return '<div class="typing-row" aria-label="'+esc(user.name)+'さんが入力中">'
+      +avatarHTML(user,"sm")
+      +'<div class="col">'
+      +(isGroup? '<div class="typing-sender">'+esc(user.name)+'</div>' : "")
+      +'<div class="typing-bubble">'+inner+'</div>'
+      +'</div></div>';
+  }).join("");
+  bar.classList.add("open");
+  /* 長い入力でも最新部分（末尾）が見えるようにする */
+  bar.querySelectorAll(".typing-bubble").forEach(function(el){
+    el.scrollTop=el.scrollHeight;
+  });
+  if (wasNear && box) box.scrollTop=box.scrollHeight;
+  refreshUsers(typers.map(function(t){ return t.uid; }), function(){
+    lastTypingSig=""; renderTyping();
+  });
+}
+/* 古い入力中表示を数秒で消すための見張り（内容が同じ間は
+   renderTyping 側のsig判定で何もしない） */
+setInterval(renderTyping, 1000);
 $("loadMoreBtn").addEventListener("click", function(){
   if (!currentConvId) return;
   var box=$("messages");
@@ -3237,6 +3480,10 @@ function sendMessage(data, preview, cidOverride, opts){
     if (uid!==me.uid)
       upd["unreadCount."+uid]=firebase.firestore.FieldValue.increment(1);
   });
+  /* テキスト送信のときは、入力中表示（LIVE CT）を同じバッチで消す。
+     メッセージ到着と同時に相手の入力中バブルが消える */
+  if (opts.clearLive)
+    upd["typing."+me.uid]=firebase.firestore.FieldValue.delete();
   /* メッセージ本体とトーク一覧の更新（最終メッセージ・未読数）は
      1回のバッチで書く。以前は本体→一覧の順に2回往復していたため、
      相手のトーク一覧・通知への反映がその分遅れていた。
@@ -3312,12 +3559,14 @@ function sendMessage(data, preview, cidOverride, opts){
 }
 var msgInput=$("msgInput");
 function syncComposer(){
+  renderLiveCtHint();
   $("sendBtn").disabled=!msgInput.value.trim();
   document.querySelector(".composer").classList.toggle("has-text", !!msgInput.value.trim());
   msgInput.style.height="auto";
   msgInput.style.height=Math.min(msgInput.scrollHeight,120)+"px";
 }
 msgInput.addEventListener("input", syncComposer);
+msgInput.addEventListener("input", queueLiveTyping);
 msgInput.addEventListener("keydown", function(e){
   if (e.key==="Enter" && !e.shiftKey && !e.isComposing && e.keyCode!==229){
     e.preventDefault(); doSendText();
@@ -3325,8 +3574,10 @@ msgInput.addEventListener("keydown", function(e){
 });
 function doSendText(){
   var text=msgInput.value.trim(); if (!text) return;
+  var cid=currentConvId;
   msgInput.value=""; syncComposer();
-  sendMessage({type:"text",text:text}, text.slice(0,60));
+  cancelLiveTypingLocal(cid);
+  sendMessage({type:"text",text:text}, text.slice(0,60), null, {clearLive:true});
 }
 $("sendBtn").addEventListener("click", doSendText);
 
@@ -3727,7 +3978,7 @@ msgInput.addEventListener("paste", function(e){
 function renderGroupIconPreview(){
   $("groupIconPreview").innerHTML=groupIconPhoto
     ? '<div class="avatar lg"><img src="'+groupIconPhoto+'" alt=""></div>'
-    : '<div class="avatar lg" style="background:linear-gradient(135deg,#a033ff,#e1306c)">'+ICONS.users+'</div>';
+    : '<div class="avatar lg" style="background:linear-gradient(135deg,#37d67a,#00a651)">'+ICONS.users+'</div>';
   $("groupIconRemoveBtn").classList.toggle("hidden", !groupIconPhoto);
 }
 $("groupIconPickBtn").addEventListener("click", function(){
@@ -3893,6 +4144,7 @@ $("settingsBtn").addEventListener("click", function(){
   settingsPhoto=validImgData(myProfile.photo)? myProfile.photo : "";
   settingsTheme=myProfile.theme||"auto";
   renderSettingsColors(); renderSettingsPreview(); renderNotifySettings();
+  renderLiveCtSettings();
   renderSyncStatus();
   openModal("settingsModal");
 });
@@ -3935,7 +4187,8 @@ $("saveSettingsBtn").addEventListener("click", function(){
     status:$("setStatus").value.trim(),
     theme:settingsTheme,
     notifyEnabled:notifyPrefs.enabled,
-    notifySound:notifyPrefs.sound
+    notifySound:notifyPrefs.sound,
+    liveCt:liveCtEnabled()
   }).then(function(){
     userCacheAt[me.uid]=Date.now();
     renderMe(); renderCustomStamps();
@@ -3949,8 +4202,34 @@ $("settingsModal").addEventListener("click", function(e){
   if (e.target===this || e.target.closest("[data-close]"))
     applyTheme(myProfile? myProfile.theme : "auto");
 });
+$("liveCtSeg").querySelectorAll("[data-live-val]").forEach(function(b){
+  b.addEventListener("click", function(){
+    setLiveCt(b.dataset.liveVal==="on");
+  });
+});
+/* LIVE CTのオン／オフは保存ボタンを待たず即効かせる。
+   オフにした瞬間、相手に見えている入力途中の文字も消える */
+function setLiveCt(on){
+  if (!me || !myProfile) return;
+  if (liveCtEnabled()===on){ renderLiveCtSettings(); return; }
+  myProfile.liveCt=on;
+  renderLiveCtSettings();
+  forceLiveTypingRefresh();
+  db.collection("users").doc(me.uid).set({
+    liveCt:on, updatedAt:Date.now()
+  },{merge:true}).catch(function(){
+    toast("LIVE CTの設定を保存できませんでした。今開いている間だけ効きます");
+  });
+  toast(on? "LIVE CTをオンにしました"
+          : "LIVE CTをオフにしました。入力途中の文字は相手に見えません");
+}
 $("logoutBtn").addEventListener("click", function(){
-  closeModal("settingsModal"); auth.signOut();
+  closeModal("settingsModal");
+  var p=clearLiveTyping(currentConvId);
+  if (p && p.then){
+    Promise.race([p, new Promise(function(res){ setTimeout(res, 800); })])
+      .then(function(){ auth.signOut(); });
+  } else auth.signOut();
 });
 
 /* ---------- in-talk message search ---------- */
@@ -4129,6 +4408,7 @@ function syncBoardTools(){
     : "指やマウスで描いてね。線はそのまま残って、相手にも見えます。";
 }
 $("boardBtn").addEventListener("click", function(){
+  clearLiveTyping(currentConvId);
   $("chatView").classList.add("hidden");
   $("boardView").classList.add("open");
   fitCanvas(); listenBoard();
@@ -4175,12 +4455,12 @@ function drawBoard(){
   if (sel && sel.type==="image"){
     var mine=me && sel.authorId===me.uid;
     ctx.save();
-    ctx.strokeStyle=mine? "#0095f6" : "#8e8e8e";
+    ctx.strokeStyle=mine? "#06c755" : "#8e8e8e";
     ctx.lineWidth=3; ctx.setLineDash([10,7]);
     ctx.strokeRect(sel.x-4, sel.y-4, sel.w+8, sel.h+8);
     ctx.setLineDash([]);
     if (mine){
-      ctx.fillStyle="#0095f6";
+      ctx.fillStyle="#06c755";
       ctx.fillRect(sel.x+sel.w-13, sel.y+sel.h-13, 26, 26);
       ctx.strokeStyle="#ffffff"; ctx.lineWidth=3;
       ctx.strokeRect(sel.x+sel.w-13, sel.y+sel.h-13, 26, 26);
