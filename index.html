@@ -6,6 +6,8 @@
 <meta name="color-scheme" content="light dark" />
 <link rel="icon" href="data:," />
 <title>web CT</title>
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;500;700;800&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
@@ -646,7 +648,10 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
       <button class="btn ghost" data-close>閉じる</button>
       <button class="btn" id="saveSettingsBtn">保存する</button>
     </div>
-    <button class="btn ghost" id="settingsReconnectBtn" style="width:100%;margin-top:10px">同期を直す（再接続する）</button>
+    <div class="sec-title" style="margin-left:0">同期</div>
+    <p class="notify-status" id="syncStatus">確認しています…</p>
+    <button class="btn ghost" id="settingsReconnectBtn" style="width:100%">同期を直す（再接続する）</button>
+    <p class="notify-status" id="versionStatus" style="margin-top:12px;font-size:.8rem"></p>
     <button class="btn ghost" id="logoutBtn" style="width:100%;margin-top:10px;color:var(--danger)">ログアウト</button>
   </div>
 </div>
@@ -725,6 +730,7 @@ textarea.config{min-height:120px;font-family:ui-monospace,monospace;font-size:.8
    下の EMBEDDED_CONFIG に、みんなで使う firebaseConfig を
    組み込み済み。開いた人はそのまま同じ場所につながる。
    ============================================================ */
+var APP_VERSION = "2026.12.19";
 var EMBEDDED_CONFIG = {
   apiKey: "AIzaSyDwySkzZHuGsHWwseK3BbSXn14jfq28fU8",
   authDomain: "web-c13a3.firebaseapp.com",
@@ -991,14 +997,18 @@ var groupIconPhoto="", groupIconTarget="create";
 var replyState=null, lastMsgs=[];
 var userCacheAt={}, userFetchInFlight={};
 var authReadyUid=null;
-var MSG_PAGE=80, msgLimit=MSG_PAGE;
-var msgEls={}, msgSigs={}, dateEls={}, failedEls={};
+var MSG_PAGE=40, msgLimit=MSG_PAGE;
+var msgEls={}, msgSigs={}, msgPending={}, dateEls={}, failedEls={};
 var failedByConv={}, failedSeq=0, prevLastMsgId=null, loadMoreAnchor=null;
 var renderSeq={talks:0,friends:0,head:0};
 var lastTalksHTML=null, lastFriendsHTML=null, lastSearchHTML=null, lastHeadSig="";
 var markReadKey="";
 var conn={lastServerAt:0,pendingSince:0,pending:{},fromCache:{},cacheSince:0,reconnecting:false,
-          lastReconnectAt:0,listenerError:false,hiddenAt:0,startedAt:0};
+          lastReconnectAt:0,listenerError:false,hiddenAt:0,startedAt:0,
+          reconnectsWhilePending:0, transport:"auto"};
+var userFetchAttemptAt={};
+var lastFriendsSig="", lastTalksSig="", lastEmptySearchSig="";
+var markReadTimer=null, markReadPendingKey="";
 var listenerAttempts={}, listenerRetryTimers={};
 
 function show(id){
@@ -1073,9 +1083,15 @@ function renderNotifySettings(){
 }
 function persistNotifyPrefs(){
   if (!me || !myProfile) return;
-  saveProfile(myProfile.name, myProfile.color||"", {
+  /* 通知設定だけを小さく書く。名前・検索用フィールドまで書き直すと
+     その分だけ同期の列を圧迫する */
+  db.collection("users").doc(me.uid).set({
     notifyEnabled:notifyPrefs.enabled,
-    notifySound:notifyPrefs.sound
+    notifySound:notifyPrefs.sound,
+    updatedAt:Date.now()
+  },{merge:true}).then(function(){
+    myProfile.notifyEnabled=notifyPrefs.enabled;
+    myProfile.notifySound=notifyPrefs.sound;
   }).catch(function(){
     toast("通知の設定を保存できませんでした。今開いている間だけ効きます");
   });
@@ -1160,7 +1176,9 @@ function notifyMessage(c){
   var cid=c.id, senderId=c.lastSender;
   var preview=notifyPreview(c.lastMessage);
   var groupName=c.type==="group"? (c.name||"グループ") : null;
-  fetchUser(senderId).then(function(u){
+  Promise.race([fetchUser(senderId),
+    new Promise(function(res){ setTimeout(function(){ res(null); }, 5000); })
+  ]).then(function(u){
     if (!me) return;
     if (cid===currentConvId && document.visibilityState==="visible") return;
     var senderName=(u && u.name && u.name!=="…")? u.name : "フレンド";
@@ -1224,7 +1242,9 @@ function checkFriendshipsNotify(snap){
     if (!notifyState.friendReady || !isNew) return;
     if (notifyState.seen["friend|"+key]) return;
     notifyState.seen["friend|"+key]=1;
-    fetchUser(otherOf(f.members)).then(function(u){
+    Promise.race([fetchUser(otherOf(f.members)),
+      new Promise(function(res){ setTimeout(function(){ res(null); }, 5000); })
+    ]).then(function(u){
       if (!me) return;
       var name=(u && u.name && u.name!=="…")? u.name : "フレンド";
       alertNew("フレンド申請", name+" さんからフレンド申請が届いています",
@@ -1311,7 +1331,7 @@ function noteSnapshot(snap, kind){
     var any=false;
     for (var k2 in conn.pending) if (conn.pending[k2]) any=true;
     if (any){ if (!conn.pendingSince) conn.pendingSince=Date.now(); }
-    else conn.pendingSince=0;
+    else { conn.pendingSince=0; conn.reconnectsWhilePending=0; }
   }
 }
 function clearListenerErrorIfOk(){
@@ -1330,16 +1350,57 @@ function updateConnUI(){
     /* 出しっぱなしにせず、止まっていたら自分で張り直しを試す */
     if (now-conn.pendingSince>10000 && navigator.onLine!==false)
       forceReconnect(false);
+    /* 張り直しても30秒以上送れない端末は、ストリーミング接続が
+       半分死んでいる可能性が高い。接続方式を切り替えて1回だけ
+       再読み込みする（送信待ちは端末キャッシュに残り、開き直した
+       ときに続きが送られる）。切り替え後はこの分岐に入らないので
+       再読み込みが繰り返されることはない。 */
+    if (now-conn.pendingSince>30000 && navigator.onLine!==false &&
+        conn.transport!=="long-polling" && conn.reconnectsWhilePending>=1 &&
+        !conn.transportSwitching){
+      conn.transportSwitching=true;
+      try{
+        localStorage.setItem("webct-transport", JSON.stringify({
+          mode:"long-polling", until:Date.now()+7*24*60*60*1000
+        }));
+      }catch(e){}
+      msg="接続方式を切り替えて再読み込みします…";
+      setTimeout(function(){ location.reload(); }, 600);
+    }
   }
   else if (conn.cacheSince && now-conn.cacheSince>8000 &&
            document.visibilityState==="visible")
     msg="同期が遅れているみたいです";
   else if (!conn.lastServerAt && conn.startedAt && now-conn.startedAt>12000)
     msg="つながりにくいみたいです";
-  if (!msg){ bar.classList.remove("show"); return; }
-  $("connText").textContent=msg;
-  $("connReconnectBtn").classList.toggle("hidden", !showBtn);
-  bar.classList.add("show");
+  if (!msg) bar.classList.remove("show");
+  else{
+    $("connText").textContent=msg;
+    $("connReconnectBtn").classList.toggle("hidden", !showBtn);
+    bar.classList.add("show");
+  }
+  if ($("settingsModal").classList.contains("open")) renderSyncStatus();
+}
+/* 設定画面の「接続状態／最後に同期した時刻／バージョン」。
+   最新版を開いているか、同期が止まっていないかをその場で確認できる */
+function renderSyncStatus(){
+  var el=$("syncStatus"); if (!el) return;
+  var v=$("versionStatus");
+  if (v) v.textContent="web CT バージョン "+APP_VERSION;
+  if (!me){ el.textContent="ログインすると同期が始まります。"; return; }
+  var now=Date.now(), state;
+  if (conn.reconnecting) state="再接続しています…";
+  else if (navigator.onLine===false) state="オフラインです";
+  else if (conn.listenerError) state="同期が止まっています。再接続してみてね";
+  else if (conn.pendingSince && now-conn.pendingSince>4000) state="送信中です（相手にはまだ届いていません）";
+  else if (conn.cacheSince && now-conn.cacheSince>8000) state="同期が遅れているみたいです";
+  else if (!conn.lastServerAt) state="接続しています…";
+  else state="接続中です";
+  var last=conn.lastServerAt
+    ? new Date(conn.lastServerAt).toLocaleTimeString("ja-JP",{hour12:false})
+    : "まだありません";
+  el.textContent="接続状態："+state+"／最後に同期した時刻："+last
+    +"／接続方式："+(conn.transport==="long-polling"? "確実優先（ロングポーリング）" : "高速（自動判定）");
 }
 setInterval(updateConnUI, 2000);
 function scheduleListenerRetry(kind, fn){
@@ -1366,7 +1427,9 @@ function forceReconnect(manual){
   if (!db || !me || conn.reconnecting) return;
   var now=Date.now();
   if (!manual && now-conn.lastReconnectAt<20000) return;
-  conn.reconnecting=true; conn.lastReconnectAt=now; updateConnUI();
+  conn.reconnecting=true; conn.lastReconnectAt=now;
+  if (conn.pendingSince) conn.reconnectsWhilePending++;
+  updateConnUI();
   var settled=false;
   function done(ok){
     if (settled) return; settled=true;
@@ -1403,6 +1466,7 @@ document.addEventListener("visibilitychange", function(){
   if (document.visibilityState==="hidden"){ conn.hiddenAt=Date.now(); return; }
   /* 裏に回っている間に通信が切れたままになることがあるので、戻ったら張り直す */
   if (conn.hiddenAt && Date.now()-conn.hiddenAt>20000) forceReconnect(false);
+  maybeMarkRead();
   conn.hiddenAt=0; updateConnUI();
 });
 window.addEventListener("pageshow", function(e){
@@ -1432,12 +1496,25 @@ function startFirebase(cfg){
      立てたままだと、再試行しても auth が無いまま認証画面だけ出て
      「準備中です」で永久に止まる */
   firebaseStarted=true;
-  /* 通常のストリーミング接続（WebChannel）は、スマホ回線やアプリ内ブラウザで
-     半分死んだままになり、書き込みが「送信中」のまま返ってこないことがある。
-     自動判定は最初の接続時しか効かず、途中で詰まると直らない。
-     この規模のチャットでは、1回ごとのHTTP通信になるロングポーリングを
-     最初から使う方が確実に届く（少しだけ遅くなる）。 */
-  try{ db.settings({experimentalForceLongPolling:true, merge:true}); }catch(e){}
+  /* 接続方式: 既定は自動判定。ストリーミング接続（WebChannel）が使える
+     環境ではそちらが速く、フレンド申請やメッセージの反映も即時になる。
+     常時ロングポーリングにすると、1回ごとのHTTP往復が積み重なって
+     同期全体が遅くなるため、最初から固定しない。
+     ただし自動判定は最初の接続時しか効かないので、途中で送信が
+     詰まり続けた端末では、下の見張り（updateConnUI）が
+     「この端末はロングポーリング向き」という印を期限付きで残して
+     1回だけ再読み込みし、次回から確実な方式でつなぐ。 */
+  var forceLP=false;
+  try{
+    var saved=JSON.parse(localStorage.getItem("webct-transport")||"null");
+    if (saved && saved.mode==="long-polling" && saved.until>Date.now()) forceLP=true;
+  }catch(e){}
+  conn.transport=forceLP? "long-polling" : "auto";
+  try{
+    db.settings(forceLP
+      ? {experimentalForceLongPolling:true, merge:true}
+      : {experimentalAutoDetectLongPolling:true, merge:true});
+  }catch(e){}
   /* 端末にキャッシュと送信待ちを持たせる。タブを閉じたり電波が切れたりしても
      送りかけが消えず、次に開いたときに続きが送られる。
      synchronizeTabs は使わない: 複数タブで開くと通信を担当するタブが1つに
@@ -1700,11 +1777,14 @@ function onAuthChanged(user){
     conn.fromCache={}; conn.cacheSince=0;
     friendships=[]; conversations=[]; currentConvId=null; currentConv=null;
     notifyPrefs={enabled:false, sound:true}; resetNotifyState();
-    userCache={}; userCacheAt={}; userFetchInFlight={};
+    userCache={}; userCacheAt={}; userFetchInFlight={}; userFetchAttemptAt={};
+    lastFriendshipsSig=""; lastConversationsSig="";
+    lastFriendsSig=""; lastTalksSig=""; lastEmptySearchSig="";
+    clearTimeout(markReadTimer); markReadTimer=null; markReadPendingKey="";
     replyState=null; lastMsgs=[]; failedByConv={};
     lastTalksHTML=null; lastFriendsHTML=null; lastSearchHTML=null; lastHeadSig="";
     lastSearch=[]; searchState="idle"; searchError="";
-    directoryCache=null; directoryAt=0; directoryPromise=null;
+    directoryCache=null; directoryAt=0; directoryPromise=null; gramCache={};
     if ($("searchInput")) $("searchInput").value="";
     clearMsgDOM(); resetBoardState();
     applyTheme("auto");
@@ -1824,10 +1904,12 @@ function saveProfile(name, color, extra){
              color:color||"", updatedAt:Date.now() };
   if (extra) Object.assign(data, extra);
   return db.collection("users").doc(me.uid).set(data,{merge:true}).then(function(){
-    directoryCache=null; directoryAt=0;
+    directoryCache=null; directoryAt=0; gramCache={};
+    var nameChanged=!myProfile || myProfile.name!==name;
     myProfile=Object.assign({}, myProfile||{}, data, {uid:me.uid});
     userCache[me.uid]=myProfile; userCacheAt[me.uid]=Date.now();
-    if (me.updateProfile) me.updateProfile({displayName:name}).catch(function(){});
+    if (nameChanged && me.updateProfile)
+      me.updateProfile({displayName:name}).catch(function(){});
   });
 }
 function renderMe(){
@@ -1842,24 +1924,92 @@ function renderMe(){
   holder.replaceWith(fresh);
   applyTheme(myProfile.theme);
 }
+/* プロフィール取得まわり。
+   usersドキュメントにはアイコン画像（base64）とマイスタンプ画像が
+   入っているので、1件でも重い。以前はフレンド一覧・トーク一覧の
+   描画が全員のプロフィール取得完了を待っていたため、1件詰まると
+   フレンド申請が欄に出るまで全部止まっていた。
+   今は「手元にある分で即描画 → 足りない分だけ裏で取得して再描画」。
+   他人のマイスタンプ／検索用gramsは表示に要らないので捨てて持つ。 */
+var PROFILE_FRESH_MS=5*60*1000;
+function stripUser(u, uid){
+  var out={uid:uid, name:String((u&&u.name)||"").trim()||"ユーザー",
+           status:(u&&u.status)||"", color:(u&&u.color)||"",
+           photo:(u&&u.photo)||""};
+  return out;
+}
+function cacheUser(u, uid){
+  if (me && uid===me.uid && myProfile){ userCache[uid]=myProfile; }
+  else userCache[uid]=stripUser(u, uid);
+  userCacheAt[uid]=Date.now();
+  return userCache[uid];
+}
 function fetchUser(uid){
-  if (userCache[uid] && Date.now()-(userCacheAt[uid]||0)<120000)
+  if (userCache[uid] && userCache[uid].name!=="…" &&
+      Date.now()-(userCacheAt[uid]||0)<PROFILE_FRESH_MS)
     return Promise.resolve(userCache[uid]);
   if (userFetchInFlight[uid]) return userFetchInFlight[uid];
+  userFetchAttemptAt[uid]=Date.now();
+  /* 描画側はこの完了を待たない（手元の分で即描く）ので、
+     ここで時間切れにする必要はない。終わったらキャッシュを更新し、
+     refreshUsers の再描画で名前・アイコンが入る */
   var p=db.collection("users").doc(uid).get().then(function(snap){
-    var u=snap.exists? snap.data() : {name:"（退会したユーザー）"};
-    u.uid=uid; userCache[uid]=u; userCacheAt[uid]=Date.now(); return u;
-  }).catch(function(){
-    if (userCache[uid]) return userCache[uid];
-    var u={uid:uid,name:"…"}; userCache[uid]=u; userCacheAt[uid]=Date.now(); return u;
+    if (!snap.exists){
+      var gone={uid:uid,name:"（退会したユーザー）",status:"",color:"",photo:""};
+      userCache[uid]=gone; userCacheAt[uid]=Date.now(); return gone;
+    }
+    return cacheUser(snap.data(), uid);
+  }, function(){
+    /* 失敗した仮表示を「取得済み」として覚えない（次回また試す） */
+    return userCache[uid]||{uid:uid,name:"…",status:"",color:"",photo:""};
   }).then(function(u){ delete userFetchInFlight[uid]; return u; });
   userFetchInFlight[uid]=p;
   return p;
 }
 function fetchUsers(uids){
-  return Promise.all(uids.map(fetchUser)).then(function(list){
-    var map={}; list.forEach(function(u){ map[u.uid]=u; }); return map;
+  var uniq=[];
+  (uids||[]).forEach(function(u){ if (u && uniq.indexOf(u)<0) uniq.push(u); });
+  /* 同時取得は4件まで。全部並列にすると回線を奪い合って
+     リスナーの新着（フレンド申請など）まで遅れる */
+  var map={}, cursor=0;
+  function worker(){
+    if (cursor>=uniq.length) return Promise.resolve();
+    var uid=uniq[cursor++];
+    return fetchUser(uid).then(function(u){ map[uid]=u; return worker(); });
+  }
+  var workers=[];
+  for (var i=0;i<Math.min(4,uniq.length);i++) workers.push(worker());
+  return Promise.all(workers).then(function(){ return map; });
+}
+/* 手元のキャッシュだけで即座に作る対応表（描画を待たせない用） */
+function cachedUserMap(uids){
+  var map={};
+  (uids||[]).forEach(function(uid){
+    if (uid) map[uid]=userCache[uid]||
+      {uid:uid,name:"…",status:"",color:"",photo:""};
   });
+  return map;
+}
+function userSummary(uid){
+  var u=userCache[uid];
+  if (!u) return uid+":?";
+  return uid+":"+(u.name||"")+":"+(u.status||"")+":"+(u.color||"")+":"
+    +((u.photo||"").length)+":"+((u.photo||"").slice(0,32));
+}
+/* 足りない／古いプロフィールだけ裏で取り直し、取れたら再描画する。
+   失敗が続く相手を毎回取りに行かないよう試行間隔を空ける */
+function refreshUsers(uids, rerender){
+  var now=Date.now(), need=[];
+  (uids||[]).forEach(function(uid){
+    if (!uid || need.indexOf(uid)>=0) return;
+    var u=userCache[uid];
+    var fresh=u && u.name!=="…" && now-(userCacheAt[uid]||0)<PROFILE_FRESH_MS;
+    if (fresh) return;
+    if (now-(userFetchAttemptAt[uid]||0)<30000) return;
+    need.push(uid);
+  });
+  if (!need.length) return;
+  fetchUsers(need).then(function(){ if (rerender) rerender(); });
 }
 
 /* ---------- tabs ---------- */
@@ -1869,7 +2019,14 @@ document.querySelectorAll(".side-tabs button").forEach(function(b){
     ["talks","friends","search"].forEach(function(t){
       $("panel-"+t).classList.toggle("hidden", t!==b.dataset.tab);
     });
-    if (b.dataset.tab==="search") setTimeout(function(){ $("searchInput").focus(); },50);
+    /* 画面を切り替えたら、手元の最新状態で即描き直す。
+       リスナー側の描画が何かで止まっていても、ここで追いつく */
+    if (b.dataset.tab==="friends") renderFriends();
+    if (b.dataset.tab==="talks") renderTalks();
+    if (b.dataset.tab==="search"){
+      renderSearchResults(lastSearch);
+      setTimeout(function(){ $("searchInput").focus(); },50);
+    }
   });
 });
 function switchTab(tab){
@@ -1878,16 +2035,43 @@ function switchTab(tab){
 
 /* ---------- friendships ---------- */
 function pairId(a,b){ return [a,b].sort().join("_"); }
-function otherOf(members){ return members.filter(function(u){ return u!==me.uid; })[0]; }
+function otherOf(members){
+  if (!Array.isArray(members)) return "";
+  return members.filter(function(u){ return u!==me.uid; })[0]||"";
+}
+/* 古い版・途中まで書かれた申請データでも欄に出るよう、形をそろえる。
+   statusや申請者のフィールド名が少し違っても、申請として表示する */
+function normalizeFriendship(f){
+  if (!Array.isArray(f.members)) f.members=[];
+  f.status=(f.status==="accepted"||f.status==="approved"||f.acceptedAt)
+    ? "accepted" : "pending";
+  f.requestedBy=f.requestedBy||f.from||f.senderId||f.requesterId||"";
+  return f;
+}
 function friendshipWith(uid){
   for (var i=0;i<friendships.length;i++)
-    if (friendships[i].members.indexOf(uid)>=0) return friendships[i];
+    if (Array.isArray(friendships[i].members) &&
+        friendships[i].members.indexOf(uid)>=0) return friendships[i];
   return null;
 }
 function acceptedFriends(){
   return friendships.filter(function(f){ return f.status==="accepted"; })
     .map(function(f){ return otherOf(f.members); });
 }
+function updateFriendBadge(){
+  if (!me) return;
+  var incoming=friendships.filter(function(f){
+    return f.status==="pending"&&f.requestedBy!==me.uid;
+  }).length;
+  var badge=$("reqBadge");
+  badge.textContent=incoming; badge.classList.toggle("hidden", incoming===0);
+}
+function friendshipsSig(){
+  return friendships.map(function(f){
+    return f.id+"|"+f.status+"|"+f.requestedBy+"|"+(f.members||[]).join(",");
+  }).sort().join(";");
+}
+var lastFriendshipsSig="";
 function listenFriendships(){
   if (unsubF) unsubF();
   var uid=me.uid, first=true;
@@ -1898,12 +2082,20 @@ function listenFriendships(){
       listenerAttempts.friendships=0; clearListenerErrorIfOk();
       if (!first && snap.docChanges().length===0){ seedFriendNotify(snap); updateConnUI(); return; }
       first=false;
-      friendships=snap.docs.map(function(d){ var x=d.data(); x.id=d.id; return x; });
+      friendships=snap.docs.map(function(d){
+        var x=d.data(); x.id=d.id; return normalizeFriendship(x);
+      });
       checkFriendshipsNotify(snap);
-      var incoming=friendships.filter(function(f){ return f.status==="pending"&&f.requestedBy!==me.uid; }).length;
-      var badge=$("reqBadge");
-      badge.textContent=incoming; badge.classList.toggle("hidden", incoming===0);
-      renderFriends(); renderSearchResults(lastSearch);
+      updateFriendBadge();
+      /* 自分の書き込みの「送信待ち→確定」で同じ内容が2回届く。
+         中身が変わっていなければ描き直さない */
+      var sig=friendshipsSig();
+      if (sig!==lastFriendshipsSig){
+        lastFriendshipsSig=sig;
+        renderFriends();
+        if (!$("panel-search").classList.contains("hidden"))
+          renderSearchResults(lastSearch);
+      }
       updateConnUI();
     }, function(e){
       if (!me || me.uid!==uid) return;
@@ -1915,13 +2107,19 @@ function listenFriendships(){
     });
 }
 function renderFriends(){
-  var seq=++renderSeq.friends;
+  if (!me) return;
+  updateFriendBadge();
   var incoming=friendships.filter(function(f){ return f.status==="pending"&&f.requestedBy!==me.uid; });
   var outgoing=friendships.filter(function(f){ return f.status==="pending"&&f.requestedBy===me.uid; });
   var friends=acceptedFriends();
   var uids=incoming.concat(outgoing).map(function(f){ return otherOf(f.members); }).concat(friends);
-  fetchUsers(uids).then(function(map){
-    if (seq!==renderSeq.friends || !me) return;
+  /* プロフィール取得を待たず、手元の分で即描く。申請が届いたら
+     名前が「…」の間でも申請欄にすぐ出て、承認ボタンも押せる。
+     足りない名前・アイコンは裏で取って描き直す */
+  var sig=friendshipsSig()+"#"+uids.map(userSummary).join(";");
+  if (sig!==lastFriendsSig){
+    lastFriendsSig=sig;
+    var map=cachedUserMap(uids);
     var html="";
     if (incoming.length){
       html+='<div class="sec-title">フレンド申請が届いています</div>';
@@ -1950,25 +2148,49 @@ function renderFriends(){
           +'<button class="btn ghost small" data-decline="'+esc(f.id)+'">取り消す</button></div>';
       });
     }
-    if (html===lastFriendsHTML) return;
-    lastFriendsHTML=html;
-    $("friendList").innerHTML=html;
-    bindFriendButtons($("friendList"));
-  });
+    if (html!==lastFriendsHTML){
+      lastFriendsHTML=html;
+      $("friendList").innerHTML=html;
+      bindFriendButtons($("friendList"));
+    }
+  }
+  refreshUsers(uids, renderFriends);
 }
 function bindFriendButtons(root){
   root.querySelectorAll("[data-accept]").forEach(function(b){
     b.addEventListener("click", function(){
-      db.collection("friendships").doc(b.dataset.accept)
+      var id=b.dataset.accept;
+      var f=friendships.filter(function(x){ return x.id===id; })[0];
+      /* 承認したら即フレンド欄へ。サーバー確定は後から追いつく */
+      if (f){ f.status="accepted"; f.acceptedAt=Date.now();
+              lastFriendshipsSig=friendshipsSig(); renderFriends();
+              if (!$("panel-search").classList.contains("hidden"))
+                renderSearchResults(lastSearch); }
+      db.collection("friendships").doc(id)
         .update({status:"accepted",acceptedAt:Date.now()})
         .then(function(){ toast("フレンドになりました！"); })
-        .catch(function(e){ toast(authErrorJa(e)); });
+        .catch(function(e){
+          if (f){ f.status="pending"; lastFriendshipsSig=friendshipsSig();
+                  renderFriends(); }
+          toast(authErrorJa(e));
+        });
     });
   });
   root.querySelectorAll("[data-decline]").forEach(function(b){
     b.addEventListener("click", function(){
-      db.collection("friendships").doc(b.dataset.decline).delete()
-        .catch(function(e){ toast(authErrorJa(e)); });
+      var id=b.dataset.decline;
+      var removed=friendships.filter(function(x){ return x.id===id; })[0];
+      friendships=friendships.filter(function(x){ return x.id!==id; });
+      lastFriendshipsSig=friendshipsSig();
+      renderFriends();
+      if (!$("panel-search").classList.contains("hidden"))
+        renderSearchResults(lastSearch);
+      db.collection("friendships").doc(id).delete()
+        .catch(function(e){
+          if (removed){ friendships.push(removed);
+            lastFriendshipsSig=friendshipsSig(); renderFriends(); }
+          toast(authErrorJa(e));
+        });
     });
   });
   root.querySelectorAll("[data-dm]").forEach(function(b){
@@ -1977,21 +2199,36 @@ function bindFriendButtons(root){
   root.querySelectorAll("[data-request]").forEach(function(b){
     b.addEventListener("click", function(){
       var uid=b.dataset.request; b.disabled=true;
-      db.collection("friendships").doc(pairId(me.uid,uid)).set({
+      var id=pairId(me.uid,uid);
+      var optimistic={id:id, members:[me.uid,uid], status:"pending",
+                      requestedBy:me.uid, createdAt:Date.now()};
+      if (!friendshipWith(uid)){
+        friendships.push(optimistic);
+        lastFriendshipsSig=friendshipsSig();
+        renderFriends(); renderSearchResults(lastSearch);
+      }
+      db.collection("friendships").doc(id).set({
         members:[me.uid,uid], status:"pending", requestedBy:me.uid, createdAt:Date.now()
       }).then(function(){ toast("フレンド申請を送りました"); })
-        .catch(function(e){ b.disabled=false; toast(authErrorJa(e)); });
+        .catch(function(e){
+          friendships=friendships.filter(function(x){ return x!==optimistic; });
+          lastFriendshipsSig=friendshipsSig();
+          renderFriends(); renderSearchResults(lastSearch);
+          toast(authErrorJa(e));
+        });
     });
   });
 }
 
 /* ---------- search ---------- */
-/* 名前検索は2経路を合わせて使う:
-   (a) grams（部分一致用の検索フィールド）でのクエリ
-   (b) users 一覧の取得（45秒キャッシュ）＋クライアント側の部分一致
-   (b) があるので、grams が無い・古いプロフィール（古い版で登録した人、
-   登録途中で止まった人）も表示名さえあれば見つかる。
-   ルールは users の read がログイン済み全員に開いているので一覧取得も通る。
+/* 名前検索の経路:
+   (a) まず grams（部分一致用の検索フィールド）クエリだけ。軽い。
+   (b) (a)で見つからないときと、「さがす」ボタン／Enterで念入りに
+       探すときだけ、users一覧（10分キャッシュ）＋部分一致も使う。
+       grams が無い古いプロフィールもこれで見つかる。
+   以前は1文字打つたびに (a)(b) を並列で走らせ、アイコン画像入りの
+   users文書を最大500件取りに行っていたため、検索中は回線が埋まって
+   フレンド申請などの新着同期まで遅れていた。
    どちらも失敗したら「見つかりません」ではなくエラーとして表示する。 */
 var lastSearch=[], searchSeq=0;
 var searchTimer=null, searchComposing=false;
@@ -1999,13 +2236,17 @@ var searchState="idle"; /* idle | loading | done | error */
 var searchError="";
 var directoryCache=null, directoryAt=0, directoryPromise=null;
 
+var gramCache={}; /* gram -> {at, list} */
 function fetchDirectory(force){
-  if (!force && directoryCache && Date.now()-directoryAt<45000)
+  if (!force && directoryCache && Date.now()-directoryAt<10*60*1000)
     return Promise.resolve(directoryCache);
   if (directoryPromise) return directoryPromise;
   directoryPromise=db.collection("users").limit(500).get().then(function(snap){
     var list=snap.docs.map(function(d){
-      var u=d.data(); u.uid=d.id; return u;
+      var u=stripUser(d.data(), d.id);
+      /* 検索の照合に要る表示名は元のまま保持する */
+      u.name=String(d.data().name||"").trim()||"ユーザー";
+      return u;
     });
     directoryCache=list; directoryAt=Date.now();
     directoryPromise=null;
@@ -2033,16 +2274,23 @@ function runSearch(force){
   renderSearchResults(lastSearch);
   var gram=Array.from(nq).slice(0,2).join("");
   var gramErr=null, dirErr=null;
-  var gramsP=db.collection("users").where("grams","array-contains",gram).limit(50).get()
-    .then(function(snap){
-      return snap.docs.map(function(d){ var u=d.data(); u.uid=d.id; return u; });
-    }, function(e){ gramErr=e; return null; });
-  var dirP=fetchDirectory(force).then(function(list){ return list; },
-    function(e){ dirErr=e; return null; });
-  Promise.all([gramsP, dirP]).then(function(res){
+  var cachedGram=gramCache[gram];
+  var gramsP=(!force && cachedGram && Date.now()-cachedGram.at<30000)
+    ? Promise.resolve(cachedGram.list)
+    : db.collection("users").where("grams","array-contains",gram).limit(30).get()
+        .then(function(snap){
+          var list=snap.docs.map(function(d){
+            var u=stripUser(d.data(), d.id);
+            u.name=String(d.data().name||"").trim()||"ユーザー";
+            return u;
+          });
+          gramCache[gram]={at:Date.now(), list:list};
+          return list;
+        }, function(e){ gramErr=e; return null; });
+  function finish(lists){
     if (seq!==searchSeq) return; /* 古い検索の結果は捨てる */
     var byUid={}, any=false;
-    res.forEach(function(list){
+    lists.forEach(function(list){
       if (!list) return;
       any=true;
       list.forEach(function(u){ byUid[u.uid]=u; });
@@ -2053,11 +2301,7 @@ function runSearch(force){
       renderSearchResults([]);
       return;
     }
-    lastSearch=Object.keys(byUid).map(function(uid){
-        var u=byUid[uid];
-        var name=String(u.name||"").trim()||"ユーザー";
-        return Object.assign({}, u, {name:name});
-      })
+    lastSearch=Object.keys(byUid).map(function(uid){ return byUid[uid]; })
       .filter(function(u){ return normalizeName(u.name).indexOf(nq)>=0; })
       .sort(function(a,b){
         /* 自分 → 完全一致 → 前方一致 → 名前順 */
@@ -2071,10 +2315,29 @@ function runSearch(force){
         return a.name.localeCompare(b.name,"ja");
       });
     lastSearch.forEach(function(u){
-      userCache[u.uid]=u; userCacheAt[u.uid]=Date.now();
+      if (u.uid!==me.uid){ userCache[u.uid]=u; userCacheAt[u.uid]=Date.now(); }
     });
     searchState="done";
     renderSearchResults(lastSearch);
+  }
+  gramsP.then(function(gramList){
+    if (seq!==searchSeq) return;
+    var matched=(gramList||[]).some(function(u){
+      return normalizeName(u.name).indexOf(nq)>=0;
+    });
+    /* 軽い経路で見つかればそれで終わり。全件取得はしない */
+    if (matched && !force){ finish([gramList]); return; }
+    if (!matched && gramList && !force){
+      /* 見つからないときだけ全件経路で念のため探す（古いプロフィール対策） */
+      fetchDirectory(false).then(function(dirList){
+        finish([gramList, dirList]);
+      }, function(e){ dirErr=e; finish([gramList]); });
+      return;
+    }
+    /* force（ボタン／Enter）: 全件も含めて念入りに探す */
+    fetchDirectory(true).then(function(dirList){
+      finish([gramList, dirList]);
+    }, function(e){ dirErr=e; finish([gramList]); });
   });
 }
 $("searchInput").addEventListener("compositionstart", function(){ searchComposing=true; });
@@ -2109,6 +2372,9 @@ function myNameHintHTML(){
 function renderSearchResults(list){
   var box=$("searchResults");
   if (!$("searchInput").value.trim()){
+    var emptySig="empty|"+((myProfile&&myProfile.name)||"");
+    if (emptySig===lastEmptySearchSig) return;
+    lastEmptySearchSig=emptySig;
     lastSearchHTML=null;
     box.innerHTML='<div class="empty"><div class="big">名前でフレンドをさがそう</div>'
       +'相手が登録した名前を入れると、途中まででも出てきます。'
@@ -2116,6 +2382,7 @@ function renderSearchResults(list){
     bindSearchBox(box);
     return;
   }
+  lastEmptySearchSig="";
   if (searchState==="error"){
     lastSearchHTML=null;
     box.innerHTML='<div class="empty"><div class="big">検索できませんでした</div>'
@@ -2160,17 +2427,40 @@ function renderSearchResults(list){
 }
 
 /* ---------- conversations ---------- */
+function toMs(v){
+  if (!v) return 0;
+  if (typeof v==="number") return v;
+  if (v.toMillis) return v.toMillis();
+  return 0;
+}
+function conversationsSig(){
+  return conversations.map(function(c){
+    return [c.id,c.type,c.name||"",c.lastAt||0,c.lastSender||"",
+      c.lastMessage||"",(c.members||[]).join(","),
+      (c.pinnedBy||[]).join(","),
+      (c.unreadCount&&c.unreadCount[me.uid])||0,
+      (c.readAt&&c.readAt[me.uid])||0,
+      (c.photo||"").length].join("|");
+  }).join(";");
+}
+var lastConversationsSig="";
 function listenConversations(){
   if (unsubC) unsubC();
   var uid=me.uid, first=true;
   unsubC=db.collection("conversations").where("members","array-contains",uid)
-    .onSnapshot({includeMetadataChanges:true}, function(snap){
+    .onSnapshot({includeMetadataChanges:true, serverTimestamps:"estimate"}, function(snap){
       if (!me || me.uid!==uid) return;
       noteSnapshot(snap,"conversations");
       listenerAttempts.conversations=0; clearListenerErrorIfOk();
       if (!first && snap.docChanges().length===0){ seedMsgNotify(snap); updateConnUI(); return; }
       first=false;
-      conversations=snap.docs.map(function(d){ var x=d.data(); x.id=d.id; return x; })
+      conversations=snap.docs.map(function(d){
+          var x=d.data(); x.id=d.id;
+          if (!Array.isArray(x.members)) x.members=[];
+          /* lastAtは端末時計の数値（旧）とサーバー時刻（新）の両方を受ける */
+          x.lastAt=toMs(x.lastAt); x.createdAt=toMs(x.createdAt);
+          return x;
+        })
         .sort(function(a,b){
           var pa=(a.pinnedBy||[]).indexOf(me.uid)>=0?1:0;
           var pb=(b.pinnedBy||[]).indexOf(me.uid)>=0?1:0;
@@ -2178,10 +2468,13 @@ function listenConversations(){
           return (b.lastAt||0)-(a.lastAt||0);
         });
       checkConversationsNotify(snap);
-      renderTalks(); updateTitleBadge();
+      var sig=conversationsSig();
+      var changed=sig!==lastConversationsSig;
+      lastConversationsSig=sig;
+      if (changed){ renderTalks(); updateTitleBadge(); }
       if (currentConvId){
         var cur=conversations.filter(function(c){ return c.id===currentConvId; })[0];
-        if (cur){ currentConv=cur; renderChatHead(); maybeMarkRead(); }
+        if (cur){ currentConv=cur; if (changed){ renderChatHead(); maybeMarkRead(); } }
         else if (currentConv){ closeChat(); toast("このトークから外れました"); }
       }
       updateConnUI();
@@ -2227,11 +2520,14 @@ function togglePin(cid){
     .catch(function(e){ toast(authErrorJa(e)); });
 }
 function renderTalks(){
-  var seq=++renderSeq.talks;
+  if (!me) return;
   var uids=[];
   conversations.forEach(function(c){ c.members.forEach(function(u){ if(uids.indexOf(u)<0) uids.push(u); }); });
-  fetchUsers(uids).then(function(map){
-    if (seq!==renderSeq.talks || !me) return;
+  /* フレンド一覧と同じく、プロフィール取得を待たず即描く */
+  var sig=conversationsSig()+"#"+(currentConvId||"")+"#"+uids.map(userSummary).join(";");
+  if (sig!==lastTalksSig){
+    lastTalksSig=sig;
+    var map=cachedUserMap(uids);
     var box=$("talkList");
     var totalUnread=0;
     conversations.forEach(function(c){
@@ -2243,34 +2539,36 @@ function renderTalks(){
     if (!conversations.length){
       var emptyHtml='<div class="empty"><div class="big">まだトークがありません</div>「さがす」でフレンドを見つけて、話しかけてみてね。</div>';
       if (emptyHtml!==lastTalksHTML){ lastTalksHTML=emptyHtml; box.innerHTML=emptyHtml; }
-      return;
+    } else {
+      var html=conversations.map(function(c){
+        var unread=c.id!==currentConvId? unreadCountOf(c) : 0;
+        var pinned=(c.pinnedBy||[]).indexOf(me.uid)>=0;
+        return '<div class="row"><button class="row-main" data-conv="'+esc(c.id)+'">'+convAvatar(c,map)
+          +'<span class="grow"><span class="t" style="display:flex">'+esc(convTitle(c,map))
+          +(c.type==="group"? ' <span style="color:var(--sub);font-size:.76rem;font-weight:500">('+c.members.length+')</span>':"")
+          +'</span><span class="s" style="display:block">'+esc(c.lastMessage||"")+'</span></span></button>'
+          +'<span class="right"><span class="time">'+fmtListTime(c.lastAt)+'</span>'
+          +(unread? '<span class="unread-badge" aria-label="未読'+unread+'件">'+(unread>99?"99+":unread)+'</span>':"")
+          +'</span>'
+          +'<button class="pinbtn'+(pinned?" on":"")+'" data-pin="'+esc(c.id)+'" aria-label="'+(pinned?"ピン留めを外す":"ピン留めする")+'" aria-pressed="'+pinned+'">'+ICONS.pin+'</button>'
+          +'</div>';
+      }).join("");
+      if (html!==lastTalksHTML){
+        lastTalksHTML=html;
+        box.innerHTML=html;
+        box.querySelectorAll("[data-conv]").forEach(function(b){
+          b.addEventListener("click", function(){
+            var c=conversations.filter(function(x){ return x.id===b.dataset.conv; })[0];
+            if (c) openConversation(c);
+          });
+        });
+        box.querySelectorAll("[data-pin]").forEach(function(b){
+          b.addEventListener("click", function(){ togglePin(b.dataset.pin); });
+        });
+      }
     }
-    var html=conversations.map(function(c){
-      var unread=c.id!==currentConvId? unreadCountOf(c) : 0;
-      var pinned=(c.pinnedBy||[]).indexOf(me.uid)>=0;
-      return '<div class="row"><button class="row-main" data-conv="'+esc(c.id)+'">'+convAvatar(c,map)
-        +'<span class="grow"><span class="t" style="display:flex">'+esc(convTitle(c,map))
-        +(c.type==="group"? ' <span style="color:var(--sub);font-size:.76rem;font-weight:500">('+c.members.length+')</span>':"")
-        +'</span><span class="s" style="display:block">'+esc(c.lastMessage||"")+'</span></span></button>'
-        +'<span class="right"><span class="time">'+fmtListTime(c.lastAt)+'</span>'
-        +(unread? '<span class="unread-badge" aria-label="未読'+unread+'件">'+(unread>99?"99+":unread)+'</span>':"")
-        +'</span>'
-        +'<button class="pinbtn'+(pinned?" on":"")+'" data-pin="'+esc(c.id)+'" aria-label="'+(pinned?"ピン留めを外す":"ピン留めする")+'" aria-pressed="'+pinned+'">'+ICONS.pin+'</button>'
-        +'</div>';
-    }).join("");
-    if (html===lastTalksHTML) return;
-    lastTalksHTML=html;
-    box.innerHTML=html;
-    box.querySelectorAll("[data-conv]").forEach(function(b){
-      b.addEventListener("click", function(){
-        var c=conversations.filter(function(x){ return x.id===b.dataset.conv; })[0];
-        if (c) openConversation(c);
-      });
-    });
-    box.querySelectorAll("[data-pin]").forEach(function(b){
-      b.addEventListener("click", function(){ togglePin(b.dataset.pin); });
-    });
-  });
+  }
+  refreshUsers(uids, function(){ renderTalks(); if (currentConv) renderChatHead(); });
 }
 function openDM(uid){
   var id="dm_"+pairId(me.uid,uid);
@@ -2296,7 +2594,7 @@ function openDM(uid){
 /* ---------- chat view ---------- */
 function clearMsgDOM(){
   var box=$("messages"); if (box) box.innerHTML="";
-  msgEls={}; msgSigs={}; dateEls={}; failedEls={};
+  msgEls={}; msgSigs={}; msgPending={}; dateEls={}; failedEls={};
 }
 function openConversation(c){
   if (currentConvId===c.id && currentConv){
@@ -2316,7 +2614,8 @@ function openConversation(c){
   if (typeof clearReply==="function") clearReply();
   if (unsubB) unsubB(); unsubB=null; resetBoardState();
   msgLimit=MSG_PAGE; lastMsgs=[]; prevLastMsgId=null; loadMoreAnchor=null;
-  markReadKey=""; lastHeadSig="";
+  markReadKey=""; markReadPendingKey=""; clearTimeout(markReadTimer); markReadTimer=null;
+  lastHeadSig="";
   clearMsgDOM();
   $("loadMoreBar").classList.remove("show");
   $("messages").innerHTML='<div class="sys-msg"><span>読み込んでいます…</span></div>';
@@ -2328,6 +2627,7 @@ function openConversation(c){
   setTimeout(function(){ $("msgInput").focus(); },80);
 }
 function closeChat(){
+  clearTimeout(markReadTimer); markReadTimer=null; markReadPendingKey="";
   currentConvId=null; currentConv=null;
   if (unsubM) unsubM(); if (unsubB) unsubB(); unsubM=unsubB=null;
   resetBoardState();
@@ -2343,36 +2643,55 @@ function closeChat(){
 $("backBtn").addEventListener("click", closeChat);
 function renderChatHead(){
   if (!currentConv) return;
-  var seq=++renderSeq.head, conv=currentConv;
-  fetchUsers(conv.members).then(function(map){
-    if (seq!==renderSeq.head || !currentConv || currentConv.id!==conv.id) return;
-    var title=convTitle(conv,map);
-    var avatar=convAvatar(conv,map,"sm");
-    var other=conv.type!=="group"? map[otherOf(conv.members)] : null;
-    var sub=conv.type==="group"
-      ? conv.members.length+"人のグループ"
-      : ((other && other.status) || "フレンド");
-    var boardSub=title+" のみんなで同じボードに描けます";
-    var sig=[conv.id,title,avatar,sub,boardSub].join("|");
-    if (sig===lastHeadSig) return;
+  var conv=currentConv;
+  var map=cachedUserMap(conv.members);
+  var title=convTitle(conv,map);
+  var avatar=convAvatar(conv,map,"sm");
+  var other=conv.type!=="group"? map[otherOf(conv.members)] : null;
+  var sub=conv.type==="group"
+    ? conv.members.length+"人のグループ"
+    : ((other && other.status) || "フレンド");
+  var boardSub=title+" のみんなで同じボードに描けます";
+  var sig=[conv.id,title,avatar,sub,boardSub].join("|");
+  if (sig!==lastHeadSig){
     lastHeadSig=sig;
     $("chatTitle").textContent=title;
     $("chatAvatar").innerHTML=avatar;
     $("chatSub").textContent=sub;
     $("boardSub").textContent=boardSub;
+  }
+  refreshUsers(conv.members, function(){
+    if (currentConv && currentConv.id===conv.id) renderChatHead();
   });
 }
 function maybeMarkRead(){
   if (!currentConv || !currentConv.lastAt || !me) return;
+  if (document.visibilityState!=="visible") return;
   var read=(currentConv.readAt||{})[me.uid]||0;
   var unread=(currentConv.unreadCount||{})[me.uid]||0;
-  if (!((currentConv.lastSender!==me.uid && read<currentConv.lastAt) || unread>0)) return;
+  var hasUnreadField=!!(currentConv.unreadCount &&
+    typeof currentConv.unreadCount[me.uid]==="number");
+  /* 未読数が記録されているトークはそれだけで判定する。端末時計と
+     サーバー時刻のずれで既読書き込みを繰り返さないため */
+  var needsRead=hasUnreadField ? unread>0
+    : (currentConv.lastSender!==me.uid && read<currentConv.lastAt);
+  if (!needsRead) return;
   var key=currentConvId+"|"+currentConv.lastAt+"|"+unread;
-  if (key===markReadKey) return;
-  markReadKey=key;
-  var upd={}; upd["readAt."+me.uid]=Date.now(); upd["unreadCount."+me.uid]=0;
-  db.collection("conversations").doc(currentConvId).update(upd)
-    .catch(function(){ if (markReadKey===key) markReadKey=""; });
+  if (key===markReadKey || key===markReadPendingKey) return;
+  markReadPendingKey=key;
+  /* 連投を受けている間、1通ごとに既読を書き込むと、その書き込みが
+     相手・自分の同期を圧迫する。少し待ってまとめて1回だけ書く */
+  clearTimeout(markReadTimer);
+  var cid=currentConvId;
+  markReadTimer=setTimeout(function(){
+    markReadTimer=null;
+    if (!me || currentConvId!==cid || !currentConv) { markReadPendingKey=""; return; }
+    if (document.visibilityState!=="visible"){ markReadPendingKey=""; return; }
+    markReadKey=markReadPendingKey; markReadPendingKey="";
+    var upd={}; upd["readAt."+me.uid]=Date.now(); upd["unreadCount."+me.uid]=0;
+    db.collection("conversations").doc(cid).update(upd)
+      .catch(function(){ markReadKey=""; });
+  }, 800);
 }
 function isNearBottom(box){
   return box.scrollHeight-box.scrollTop-box.clientHeight<160;
@@ -2463,7 +2782,10 @@ function msgTimeMs(m){
 }
 function msgSig(m, ms){
   var sender=userCache[m.senderId]||{};
-  return [m.type, m._pending?1:0, fmtTime(ms), sender.name||m.senderName||"",
+  /* 送信待ちかどうかはsigに入れない。入れると確定のたびに
+     画像入りメッセージのDOMを作り直して再デコードが走る。
+     「送信中…」の表示だけをその場で書き換える（renderMessages） */
+  return [m.type, fmtTime(ms), sender.name||m.senderName||"",
           (sender.photo||"").length, (sender.photo||"").slice(0,48), sender.color||"",
           currentConv? currentConv.type : "",
           m.replyTo? (m.replyTo.senderName+"|"+m.replyTo.text) : "",
@@ -2610,7 +2932,13 @@ function renderMessages(msgs){
       t.innerHTML=msgHTML(m,ms);
       var el=t.firstChild;
       bindMsgEl(el);
-      msgEls[m.id]=el; msgSigs[m.id]=sig;
+      msgEls[m.id]=el; msgSigs[m.id]=sig; msgPending[m.id]=!!m._pending;
+    } else if (msgPending[m.id]!==!!m._pending){
+      msgPending[m.id]=!!m._pending;
+      var meta=msgEls[m.id].querySelector(".meta");
+      if (meta) meta.innerHTML=fmtTime(ms)
+        +(m.senderId===me.uid && m._pending
+          ? '<br><span class="sending">送信中…</span>' : "");
     }
     desired.push(msgEls[m.id]);
   });
@@ -2619,7 +2947,7 @@ function renderMessages(msgs){
   var liveIds={};
   msgs.forEach(function(m){ liveIds[m.id]=1; });
   Object.keys(msgEls).forEach(function(id){
-    if (!liveIds[id]){ delete msgEls[id]; delete msgSigs[id]; }
+    if (!liveIds[id]){ delete msgEls[id]; delete msgSigs[id]; delete msgPending[id]; }
   });
   /* 既存のDOMを使い回す。画像入りメッセージを毎回作り直すと
      base64画像の再デコードで画面も同期も詰まるため */
@@ -2632,11 +2960,17 @@ function renderMessages(msgs){
     box.insertBefore(el, cursor);
   });
   var missing=[];
-  msgs.forEach(function(m){ if (!userCache[m.senderId]&&missing.indexOf(m.senderId)<0) missing.push(m.senderId); });
+  msgs.forEach(function(m){
+    var u=userCache[m.senderId];
+    if ((!u || u.name==="…") && missing.indexOf(m.senderId)<0)
+      missing.push(m.senderId);
+  });
   if (missing.length){
     var cid=currentConvId;
-    fetchUsers(missing).then(function(){
-      if (currentConvId===cid && lastMsgs===msgs) renderMessages(msgs);
+    /* 以前は lastMsgs===msgs の比較が常にfalseで、送信者の名前・
+       アイコンが取れても描き直されなかった */
+    refreshUsers(missing, function(){
+      if (currentConvId===cid) renderMessages(lastMsgs);
     });
   }
 }
@@ -2682,15 +3016,20 @@ function sendMessage(data, preview, cidOverride, opts){
   var conv=conversations.filter(function(c){ return c.id===cid; })[0]
         || (currentConv && currentConv.id===cid? currentConv : null);
   var members=conv? conv.members.slice() : [me.uid];
-  var upd={ lastMessage:preview, lastAt:Date.now(), lastSender:me.uid };
+  /* lastAtはサーバー時刻。端末時計がずれているとトーク一覧の順番や
+     新着判定が狂い、「来ているのに下の方／通知が来ない」になる */
+  var upd={ lastMessage:preview,
+            lastAt:firebase.firestore.FieldValue.serverTimestamp(),
+            lastSender:me.uid };
   members.forEach(function(uid){
     if (uid!==me.uid)
       upd["unreadCount."+uid]=firebase.firestore.FieldValue.increment(1);
   });
-  /* メッセージ本体とトーク一覧の更新は分けて書く。まとめて書くと、
-     一覧側（未読数など）が何らかの理由で止められたときに
-     メッセージ自体まで届かなくなる。本体が届いてから一覧を更新し、
-     一覧側の失敗では「送れなかった」扱いにしない。 */
+  /* メッセージ本体とトーク一覧の更新（最終メッセージ・未読数）は
+     1回のバッチで書く。以前は本体→一覧の順に2回往復していたため、
+     相手のトーク一覧・通知への反映がその分遅れていた。
+     バッチが何らかの理由で止められた場合は、本体だけを送り直して
+     メッセージ自体は必ず届くようにする（下のフォールバック）。 */
   var timeoutMs=opts.timeoutMs ||
     ((data.type==="image"||data.type==="customStamp")? 30000 : 15000);
   var state={ settled:false, entry:null };
@@ -2716,7 +3055,17 @@ function sendMessage(data, preview, cidOverride, opts){
     delete failedEls[String(entry.localId)];
     if (cid===currentConvId) renderMessages(lastMsgs);
   }
-  var write=msgRef.set(msg);
+  var batch=db.batch();
+  batch.set(msgRef, msg);
+  batch.update(convRef, upd);
+  var write=batch.commit().catch(function(e){
+    /* 一覧側が原因で止められた場合の保険: 本体だけ送る。
+       本体自体が止められる理由（権限など）ならこちらも失敗し、
+       そのエラーがそのまま表示される */
+    return msgRef.set(msg).then(function(){
+      convRef.update(upd).catch(function(){});
+    }, function(){ throw e; });
+  });
   /* 送信が一定時間終わらなければ「送信中」のまま放置せず、
      再送できる失敗表示に切り替えて、接続の張り直しも試す。
      元の書き込み自体は取り消せないので、後から届いた場合は
@@ -2733,11 +3082,7 @@ function sendMessage(data, preview, cidOverride, opts){
   var finished=write.then(function(){
     state.settled=true;
     dropEntry();
-    /* 本体は届いた。一覧（最終メッセージ・未読数）は後から best effort で */
-    return Promise.race([
-      convRef.update(upd).catch(function(){}),
-      new Promise(function(res){ setTimeout(res, 5000); })
-    ]).then(function(){ return true; });
+    return true;
   }, function(e){
     state.settled=true;
     if (state.entry){
@@ -2800,11 +3145,14 @@ msgInput.addEventListener("paste", function(e){
 function sendImageFile(file){
   if (!file || file.type.indexOf("image")!==0){ toast("画像ファイルを選んでね"); return; }
   toast("画像を送っています…");
-  fileToDataURL(file, 800, 0.68, false).then(function(data){
-    if (data.length>450000) return fileToDataURL(file, 640, 0.5, false);
+  /* 画像はメッセージ文書にそのまま入る。大きいほど、相手がトークを
+     開いたときの初期同期と、その後の文字メッセージの反映が重くなる。
+     見た目を大きく損なわない範囲で小さめに圧縮する */
+  fileToDataURL(file, 720, 0.62, false).then(function(data){
+    if (data.length>300000) return fileToDataURL(file, 560, 0.5, false);
     return data;
   }).then(function(data){
-    if (data.length>650000){ toast("画像が大きすぎて送れませんでした。ファイル送信なら送れます"); return; }
+    if (data.length>450000){ toast("画像が大きすぎて送れませんでした。ファイル送信なら送れます"); return; }
     sendMessage({type:"image",imageData:data}, "画像を送信しました");
   }).catch(function(){ toast("画像を読み込めませんでした"); });
 }
@@ -2859,7 +3207,7 @@ $("stampFile").addEventListener("change", function(){
   if (!file) return;
   if (file.type.indexOf("image")!==0){ toast("画像ファイルを選んでね"); return; }
   if (myCustomStamps().length>=8){ toast("マイスタンプは8個までです。いらないものを消してね"); return; }
-  fileToDataURL(file, 256, 0.78, false).then(function(data){
+  fileToDataURL(file, 192, 0.72, false).then(function(data){
     var label=$("customStampLabel").value.trim()||"マイスタンプ";
     var list=myCustomStamps().concat([{
       id:"cs"+Date.now().toString(36)+Math.floor(Math.random()*1e6).toString(36),
@@ -3285,7 +3633,7 @@ $("groupIconFile").addEventListener("change", function(){
   var file=this.files[0]; this.value="";
   if (!file) return;
   if (file.type.indexOf("image")!==0){ toast("画像ファイルを選んでね"); return; }
-  fileToDataURL(file, 256, 0.8, true).then(function(data){
+  fileToDataURL(file, 192, 0.78, true).then(function(data){
     if (groupIconTarget==="create"){
       groupIconPhoto=data; renderGroupIconPreview(); return null;
     }
@@ -3331,6 +3679,7 @@ $("settingsBtn").addEventListener("click", function(){
   settingsPhoto=validImgData(myProfile.photo)? myProfile.photo : "";
   settingsTheme=myProfile.theme||"auto";
   renderSettingsColors(); renderSettingsPreview(); renderNotifySettings();
+  renderSyncStatus();
   openModal("settingsModal");
 });
 $("avatarPickBtn").addEventListener("click", function(){ $("avatarFile").click(); });
@@ -3341,7 +3690,7 @@ $("avatarFile").addEventListener("change", function(){
   var file=this.files[0]; this.value="";
   if (!file) return;
   if (file.type.indexOf("image")!==0){ toast("画像ファイルを選んでね"); return; }
-  fileToDataURL(file, 256, 0.8, true).then(function(data){
+  fileToDataURL(file, 192, 0.78, true).then(function(data){
     settingsPhoto=data; renderSettingsPreview();
   }).catch(function(){ toast("画像を読み込めませんでした"); });
 });
@@ -3374,6 +3723,7 @@ $("saveSettingsBtn").addEventListener("click", function(){
     userCacheAt[me.uid]=Date.now();
     renderMe(); renderCustomStamps();
     closeModal("settingsModal"); toast("保存しました");
+    lastFriendsSig=""; lastTalksSig=""; lastHeadSig="";
     renderFriends(); renderTalks(); if (currentConv) renderChatHead();
     if (lastMsgs.length) renderMessages(lastMsgs);
   }).catch(function(e){ toast(authErrorJa(e)); });
@@ -3635,8 +3985,8 @@ $("undoBtn").addEventListener("click", function(){
 });
 $("sendBoardBtn").addEventListener("click", function(){
   drawBoard();
-  var data=$("boardCanvas").toDataURL("image/jpeg",0.75);
-  if (data.length>500000) data=$("boardCanvas").toDataURL("image/jpeg",0.5);
+  var data=$("boardCanvas").toDataURL("image/jpeg",0.72);
+  if (data.length>350000) data=$("boardCanvas").toDataURL("image/jpeg",0.5);
   sendMessage({type:"image",imageData:data}, "ホワイトボードの画像を送信しました")
     .then(function(ok){
       if (ok){
